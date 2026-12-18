@@ -83,11 +83,11 @@ jobs:
           uv sync --group dev
           uv run --group dev maturin develop --release
       - name: Ruff format check
-        run: uv run --group dev ruff format logly tests --check
+        run: uv run --group dev ruff format src/logly tests --check
       - name: Lint with ruff
         run: uv run --group dev ruff check .
       - name: mypy check
-        run: uv run --group dev mypy logly tests
+        run: uv run --group dev mypy src/logly tests
 
   testing:
     name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})
@@ -96,7 +96,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-26]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.16.0-alpha.3"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -116,11 +116,18 @@ jobs:
         with:
           key: test-${{ matrix.os }}-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync --group dev
-          uv run --group dev maturin develop --release
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --group dev --no-install-package mypy
+          else
+            uv sync --group dev
+          fi
+          uv run --no-sync maturin develop --release
       - name: Test with pytest
-        run: uv run --group dev pytest
+        run: uv run --no-sync pytest
       - name: Upload coverage to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         uses: codecov/codecov-action@v7
@@ -135,7 +142,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.16.0-alpha.3"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -157,12 +164,19 @@ jobs:
         with:
           key: test-windows-x86-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync
-          uv run maturin develop --release --target i686-pc-windows-msvc
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --no-install-package mypy
+          else
+            uv sync
+          fi
+          uv run --no-sync maturin develop --release --target i686-pc-windows-msvc
           uv pip install pytest pytest-cov
       - name: Test with pytest
-        run: uv run pytest
+        run: uv run --no-sync pytest
 
   testing-windows-arm64:
     name: Tests (Python ${{ matrix.python-version }}, windows-11-arm)
@@ -171,7 +185,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.16.0-alpha.3"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -193,12 +207,19 @@ jobs:
         with:
           key: test-windows-arm64-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync
-          uv run maturin develop --release --target aarch64-pc-windows-msvc
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --no-install-package mypy
+          else
+            uv sync
+          fi
+          uv run --no-sync maturin develop --release --target aarch64-pc-windows-msvc
           uv pip install pytest pytest-cov
       - name: Test with pytest
-        run: uv run pytest
+        run: uv run --no-sync pytest
 
   testing-linux-x86:
     name: Tests (Python ${{ matrix.python-version }}, ubuntu-latest x86)
@@ -207,20 +228,23 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.16.0-alpha.3"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.1.0
+      - name: Install Rust x86 target
+        run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
-          target: x86
-          args: --release --out dist --find-interpreter --compatibility off
-          sccache: "true"
-          manylinux: auto
+          target: i686-unknown-linux-gnu
+          container: off
+          args: --release --out dist --zig --find-interpreter --compatibility off
       - name: Verify wheel exists
         run: ls -la dist/
 
@@ -231,7 +255,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.16.0-alpha.3"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -250,8 +274,15 @@ jobs:
         with:
           key: test-linux-aarch64-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync --group dev
-          uv run --group dev maturin develop --release
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --group dev --no-install-package mypy
+          else
+            uv sync --group dev
+          fi
+          uv run --no-sync maturin develop --release
       - name: Test with pytest
-        run: uv run --group dev pytest
+        run: uv run --no-sync pytest

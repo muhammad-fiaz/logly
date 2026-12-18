@@ -165,6 +165,14 @@ impl Sink for ConsoleSink {
 /// configured [`rotate::RotationPolicy`] does not already trigger.
 pub type RotationCheck = Arc<dyn Fn(&Path, u64) -> LoglyResult<bool> + Send + Sync>;
 
+/// Custom rotated-file naming function for file sinks.
+///
+/// Receives the default rotated path and returns the destination path for
+/// the rotated file. Returning an invalid result (empty, not a path, or a
+/// path that already exists) falls back to the default so a misbehaving
+/// namer can never overwrite an existing file.
+pub type RotatedPathNamer = Arc<dyn Fn(&Path) -> PathBuf + Send + Sync>;
+
 /// File sink that appends formatted records to a path.
 ///
 /// Supports file rotation (by size, time, schedule, or custom condition),
@@ -175,6 +183,8 @@ pub type RotationCheck = Arc<dyn Fn(&Path, u64) -> LoglyResult<bool> + Send + Sy
 ///
 /// When rotation triggers, the current file is renamed and a new file is
 /// opened. The rotated file may be compressed based on the configured codec.
+/// A custom rotated-file naming function can be installed with
+/// [`FileSink::with_namer`].
 ///
 /// # Watch Mode
 ///
@@ -190,6 +200,10 @@ pub struct FileSink {
     rotation_check: Option<RotationCheck>,
     retention: config::RetentionPolicy,
     compression: compress::CompressionCodec,
+    namer: Option<RotatedPathNamer>,
+    /// Rotated artifacts produced by this sink. Tracked so retention can
+    /// prune files whose names a custom namer changed beyond recognition.
+    managed: Mutex<Vec<PathBuf>>,
     #[expect(
         dead_code,
         reason = "delay is a user-facing config option stored for future use"
@@ -260,9 +274,146 @@ impl FileSink {
             rotation_check,
             retention,
             compression,
+            namer: None,
+            managed: Mutex::new(Vec::new()),
             delay,
             watch,
         })
+    }
+
+    /// Sets a custom rotated-file naming function.
+    ///
+    /// The namer receives the default rotated path and returns the
+    /// destination path for the rotated file. If the namer is set, it
+    /// replaces the default naming when a rotation occurs.
+    #[must_use]
+    pub fn with_namer(mut self, namer: RotatedPathNamer) -> Self {
+        self.namer = Some(namer);
+        self
+    }
+
+    /// Renames the current file, reopens the sink, and applies compression
+    /// and retention to the rotated artifact.
+    ///
+    /// The caller must have dropped the previously open file handle and
+    /// hold the sink's file lock for the whole operation so concurrent
+    /// rotations cannot interleave.
+    fn rotate(&self, guard: &mut std::sync::MutexGuard<'_, Option<File>>) -> LoglyResult<()> {
+        if let Some(f) = guard.take() {
+            drop(f);
+        }
+        // Reserve the compressed sibling name so rapid successive
+        // rotations sharing one timestamp cannot overwrite each
+        // other's archives once the rotated file is compressed and
+        // removed. Compress the path rotation actually created rather
+        // than the separately generated guess from `check_rotation`.
+        let reserved: Vec<&str> = compress::CompressionCodec::extension(&self.compression)
+            .map_or_else(Vec::new, |ext| vec![ext]);
+        // Default destination, then let a custom namer override it.
+        // A namer that returns an invalid or already-existing path
+        // falls back to the default so existing files are never
+        // overwritten.
+        let default_rotated = rotate::generate_rotated_path_reserving(&self.path, &reserved);
+        let rotated = match &self.namer {
+            Some(namer) => {
+                let is_valid_dest = |candidate: &Path| {
+                    if candidate.as_os_str().is_empty() || candidate.exists() {
+                        return false;
+                    }
+                    let compressed_collision = compress::CompressionCodec::extension(
+                        &self.compression,
+                    )
+                    .is_some_and(|ext| {
+                        let sibling = if let Some(cur) =
+                            candidate.extension().filter(|e| !e.is_empty())
+                        {
+                            candidate.with_extension(format!("{}.{}", cur.to_string_lossy(), ext))
+                        } else {
+                            let mut os = candidate.as_os_str().to_owned();
+                            os.push(".");
+                            os.push(ext);
+                            PathBuf::from(os)
+                        };
+                        sibling.exists()
+                    });
+                    !compressed_collision
+                };
+
+                let first = namer(&default_rotated);
+                if is_valid_dest(&first) {
+                    first
+                } else {
+                    let mut chosen = None;
+                    for idx in 1..=64_u32 {
+                        let mut os = default_rotated.as_os_str().to_owned();
+                        os.push(format!(".{idx}"));
+                        let numbered_default = PathBuf::from(os);
+                        let next = namer(&numbered_default);
+                        if next == first {
+                            // Constant/non-varying namer: fall back immediately.
+                            break;
+                        }
+                        if is_valid_dest(&next) {
+                            chosen = Some(next);
+                            break;
+                        }
+                    }
+                    chosen.unwrap_or(default_rotated)
+                }
+            }
+            None => default_rotated,
+        };
+        if self.path.exists() {
+            if let Some(parent) = rotated.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&self.path, &rotated)?;
+        }
+        let f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(self.append)
+            .truncate(!self.append)
+            .open(&self.path)?;
+        **guard = Some(f);
+
+        let mut artifact = rotated;
+        if self.compression != compress::CompressionCodec::None
+            && let Ok(compressed) = compress::compress_file(&artifact, &self.compression)
+            && compressed != artifact
+        {
+            let _ = std::fs::remove_file(&artifact);
+            artifact = compressed;
+        }
+
+        let keep_count = self.retention.count;
+        let max_age_secs = self.retention.seconds;
+        if keep_count.is_some() || max_age_secs.is_some() {
+            // Remember the artifact so retention can prune it even when
+            // a custom namer produced a name the directory scan does
+            // not recognize. Entries for files already deleted are
+            // dropped to keep the list bounded.
+            let managed = {
+                let mut managed = self.managed.lock().map_err(|_| {
+                    LoglyError::Sink("managed files lock is unavailable".to_owned())
+                })?;
+                managed.retain(|path| path.exists());
+                managed.push(artifact);
+                managed.clone()
+            };
+            let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+            let base_name = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let _ = compress::cleanup_old_archives_with(
+                dir,
+                base_name,
+                &managed,
+                keep_count,
+                max_age_secs,
+            );
+        }
+        Ok(())
     }
 }
 
@@ -324,39 +475,7 @@ impl Sink for FileSink {
             }
         }
         if let rotate::RotationAction::RotateTo(_) = action {
-            if let Some(f) = guard.take() {
-                drop(f);
-            }
-            // Reserve the compressed sibling name so rapid successive
-            // rotations sharing one timestamp cannot overwrite each
-            // other's archives once the rotated file is compressed and
-            // removed. Compress the path rotation actually created rather
-            // than the separately generated guess from `check_rotation`.
-            let reserved: Vec<&str> = compress::CompressionCodec::extension(&self.compression)
-                .map_or_else(Vec::new, |ext| vec![ext]);
-            let rotated = rotate::perform_rotation_reserving(&self.path, &reserved)?;
-            let f = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(self.append)
-                .truncate(!self.append)
-                .open(&self.path)?;
-            *guard = Some(f);
-
-            if self.compression != compress::CompressionCodec::None
-                && let Ok(compressed) = compress::compress_file(&rotated, &self.compression)
-                && compressed != rotated
-            {
-                let _ = std::fs::remove_file(&rotated);
-            }
-
-            let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-            let base_name = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let keep_count = self.retention.count;
-            let max_age_secs = self.retention.seconds;
-            if keep_count.is_some() || max_age_secs.is_some() {
-                let _ = compress::cleanup_old_archives(dir, base_name, keep_count, max_age_secs);
-            }
+            self.rotate(&mut guard)?;
         }
 
         Ok(())
@@ -769,6 +888,57 @@ mod tests {
             "custom condition must have triggered rotation"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_namer_overrides_rotated_path() {
+        let dir = std::env::temp_dir().join("logly_sink_namer");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("named.log");
+
+        let sink = FileSink::open(
+            &path,
+            info_formatter(),
+            info_filter(),
+            true,
+            rotate::RotationPolicy::SizeBytes(10),
+            None,
+            config::RetentionPolicy::default(),
+            compress::CompressionCodec::None,
+            false,
+            false,
+        )
+        .unwrap()
+        .with_namer(Arc::new(|default: &Path| {
+            let mut name = default.as_os_str().to_os_string();
+            name.push(".custom");
+            PathBuf::from(name)
+        }));
+
+        for i in 0..5 {
+            let record = LogRecord::builder(
+                LogLevel::new("INFO", 20, None),
+                format!("message-{i} padding padding padding"),
+            )
+            .build();
+            sink.handle(&record).unwrap();
+        }
+        sink.flush().unwrap();
+
+        let mut custom = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let rotated = entry.path();
+            if rotated.extension().is_some_and(|ext| ext == "custom") {
+                custom += 1;
+            }
+        }
+        assert!(
+            custom >= 1,
+            "expected at least one custom-named rotated file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

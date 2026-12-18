@@ -667,14 +667,15 @@ impl Default for JsonFormatter {
 
 impl Formatter for JsonFormatter {
     fn format(&self, record: &LogRecord) -> LoglyResult<String> {
-        let mut fields = BTreeMap::new();
-        fields.insert("level".to_owned(), escape_json(record.level.name()));
-        fields.insert("message".to_owned(), escape_json(&record.message));
-        fields.insert("name".to_owned(), escape_json(&record.name));
-        fields.insert("process".to_owned(), record.process_id.to_string());
+        let esc = |s: &str| escape_json_with_ascii(s, self.ensure_ascii);
+        let mut fields: Vec<(String, String)> = Vec::with_capacity(12);
 
         let timestamp = format_timestamp(record, "%Y-%m-%dT%H:%M:%S%.3f%z");
-        fields.insert("time".to_owned(), escape_json(&timestamp));
+        fields.push(("time".to_owned(), esc(&timestamp)));
+        fields.push(("level".to_owned(), esc(record.level.name())));
+        fields.push(("message".to_owned(), esc(&record.message)));
+        fields.push(("name".to_owned(), esc(&record.name)));
+        fields.push(("process".to_owned(), record.process_id.to_string()));
 
         if let Some(ref file_path) = record.file {
             let file_name = std::path::Path::new(file_path)
@@ -682,48 +683,58 @@ impl Formatter for JsonFormatter {
                 .map_or_else(|| file_path.clone(), |n| n.to_string_lossy().into_owned());
             let file_obj = format!(
                 "{{\"name\":{},\"path\":{}}}",
-                escape_json(&file_name),
-                escape_json(file_path)
+                esc(&file_name),
+                esc(file_path)
             );
-            fields.insert("file".to_owned(), file_obj);
+            fields.push(("file".to_owned(), file_obj));
         }
         if let Some(line) = record.line {
-            fields.insert("line".to_owned(), line.to_string());
+            fields.push(("line".to_owned(), line.to_string()));
         }
         if let Some(ref function) = record.function {
-            fields.insert("function".to_owned(), escape_json(function));
+            fields.push(("function".to_owned(), esc(function)));
         }
         if let Some(ref module) = record.module {
-            fields.insert("module".to_owned(), escape_json(module));
+            fields.push(("module".to_owned(), esc(module)));
         }
         if let Some(ref thread) = record.thread_name {
-            fields.insert("thread".to_owned(), escape_json(thread));
+            fields.push(("thread".to_owned(), esc(thread)));
         }
         if !record.extra.is_empty() {
-            let extra: BTreeMap<_, _> = record
+            let extra_pairs: Vec<(String, String)> = record
                 .extra
                 .iter()
-                .map(|(k, v)| (k.clone(), escape_json(v)))
+                .map(|(k, v)| (k.clone(), esc(v)))
                 .collect();
             let extra_str = if self.pretty {
-                format_btree_pretty_with_opts(&extra, self.indent, &self.separators)
+                format_pairs_pretty_with_opts(
+                    &extra_pairs,
+                    self.indent,
+                    self.separators.as_ref(),
+                    self.ensure_ascii,
+                )
             } else {
-                format_btree_compact(&extra)
+                format_pairs_compact(&extra_pairs, self.ensure_ascii)
             };
-            fields.insert("extra".to_owned(), extra_str);
+            fields.push(("extra".to_owned(), extra_str));
         }
         if let Some(ref exc) = record.exception {
-            fields.insert("exception".to_owned(), escape_json(exc));
+            fields.push(("exception".to_owned(), esc(exc)));
+        }
+
+        if self.sort_keys {
+            fields.sort_by(|(a, _), (b, _)| a.cmp(b));
         }
 
         if self.pretty {
-            Ok(format_btree_pretty_with_opts(
+            Ok(format_pairs_pretty_with_opts(
                 &fields,
                 self.indent,
-                &self.separators,
+                self.separators.as_ref(),
+                self.ensure_ascii,
             ))
         } else {
-            Ok(format_btree_compact(&fields))
+            Ok(format_pairs_compact(&fields, self.ensure_ascii))
         }
     }
 }
@@ -844,6 +855,12 @@ pub struct LogEntry {
 /// ```
 #[must_use]
 pub fn escape_json(s: &str) -> String {
+    escape_json_with_ascii(s, false)
+}
+
+/// Escapes a string for JSON output, optionally escaping non-ASCII characters as `\uXXXX`.
+#[must_use]
+pub fn escape_json_with_ascii(s: &str, ensure_ascii: bool) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -857,6 +874,18 @@ pub fn escape_json(s: &str) -> String {
                 use std::fmt::Write;
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
+            c if ensure_ascii && (c as u32) > 0x7F => {
+                use std::fmt::Write;
+                let code = c as u32;
+                if code <= 0xFFFF {
+                    let _ = write!(out, "\\u{code:04x}");
+                } else {
+                    let adjusted = code - 0x10000;
+                    let high = 0xD800 + (adjusted >> 10);
+                    let low = 0xDC00 + (adjusted & 0x3FF);
+                    let _ = write!(out, "\\u{high:04x}\\u{low:04x}");
+                }
+            }
             c => out.push(c),
         }
     }
@@ -864,35 +893,58 @@ pub fn escape_json(s: &str) -> String {
     out
 }
 
-/// Formats a `BTreeMap` as compact JSON.
-///
-/// Keys are escaped; values are inserted as-is (expected to be pre-escaped
-/// or raw numbers/booleans).
-///
-/// # Examples
-///
-/// ```rust
-/// use format::format_btree_compact;
-/// use std::collections::BTreeMap;
-///
-/// let mut map = BTreeMap::new();
-/// map.insert("a".to_owned(), "1".to_owned());
-/// assert_eq!(format_btree_compact(&map), "{\"a\":1}");
-/// ```
-#[must_use]
-pub fn format_btree_compact(map: &BTreeMap<String, String>) -> String {
+fn format_pairs_compact(pairs: &[(String, String)], ensure_ascii: bool) -> String {
     let mut out = String::from("{");
-    for (i, (k, v)) in map.iter().enumerate() {
+    for (i, (k, v)) in pairs.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&escape_json(k));
+        out.push_str(&escape_json_with_ascii(k, ensure_ascii));
         out.push(':');
-        // Values are already escaped or are raw numbers/booleans
         out.push_str(v);
     }
     out.push('}');
     out
+}
+
+fn format_pairs_pretty_with_opts(
+    pairs: &[(String, String)],
+    indent: usize,
+    separators: Option<&(String, String)>,
+    ensure_ascii: bool,
+) -> String {
+    if pairs.is_empty() {
+        return "{}".to_owned();
+    }
+    let indent_str: String = " ".repeat(indent);
+    let (item_sep, key_sep) = if let Some((item, key)) = separators {
+        (item.clone(), key.clone())
+    } else {
+        (",\n".to_owned(), ": ".to_owned())
+    };
+    let mut out = String::from("{\n");
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push_str(&item_sep);
+        }
+        out.push_str(&indent_str);
+        out.push_str(&escape_json_with_ascii(k, ensure_ascii));
+        out.push_str(&key_sep);
+        out.push_str(v);
+    }
+    out.push('\n');
+    out.push('}');
+    out
+}
+
+/// Formats a `BTreeMap` as compact JSON.
+///
+/// Keys are escaped; values are inserted as-is (expected to be pre-escaped
+/// or raw numbers/booleans).
+#[must_use]
+pub fn format_btree_compact(map: &BTreeMap<String, String>) -> String {
+    let pairs: Vec<(String, String)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    format_pairs_compact(&pairs, false)
 }
 
 /// Formats a `BTreeMap` as pretty-printed JSON.
@@ -917,28 +969,8 @@ pub fn format_btree_pretty_with_opts(
     indent: usize,
     separators: &Option<(String, String)>,
 ) -> String {
-    if map.is_empty() {
-        return "{}".to_owned();
-    }
-    let indent_str: String = " ".repeat(indent);
-    let (item_sep, key_sep) = if let Some((item, key)) = separators {
-        (item.clone(), key.clone())
-    } else {
-        (",\n".to_owned(), ": ".to_owned())
-    };
-    let mut out = String::from("{\n");
-    for (i, (k, v)) in map.iter().enumerate() {
-        if i > 0 {
-            out.push_str(&item_sep);
-        }
-        out.push_str(&indent_str);
-        out.push_str(&escape_json(k));
-        out.push_str(&key_sep);
-        out.push_str(v);
-    }
-    out.push('\n');
-    out.push('}');
-    out
+    let pairs: Vec<(String, String)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    format_pairs_pretty_with_opts(&pairs, indent, separators.as_ref(), false)
 }
 
 #[cfg(test)]
@@ -1308,7 +1340,7 @@ mod tests {
     fn format_timestamp_default() {
         let record = info_record("test");
         let ts = format_timestamp(&record, "%Y-%m-%d");
-        assert!(!ts.is_empty());
+        assert_ne!(ts, "");
         assert!(ts.contains('-'));
     }
 
@@ -1370,7 +1402,7 @@ mod tests {
     fn format_timestamp_brace_style() {
         let record = info_record("test");
         let ts = format_timestamp(&record, "YYYY-MM-DD");
-        assert!(!ts.is_empty());
+        assert_ne!(ts, "");
         assert!(ts.contains('-'));
         // Should be 4-digit year
         let year_str = ts.split('-').next().unwrap();
@@ -1381,7 +1413,7 @@ mod tests {
     fn format_timestamp_brace_with_millis() {
         let record = info_record("test");
         let ts = format_timestamp(&record, "YYYY-MM-DD HH:mm:ss.SSS");
-        assert!(!ts.is_empty());
+        assert_ne!(ts, "");
         // Should contain a dot before milliseconds
         assert!(ts.contains('.'));
     }

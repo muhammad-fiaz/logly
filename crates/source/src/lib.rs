@@ -948,7 +948,7 @@ fn source_context_last_line() {
 #[test]
 fn format_source_context_empty() {
     let output = format_source_context(&[], None);
-    assert!(output.is_empty());
+    assert_eq!(output, "");
 }
 
 #[test]

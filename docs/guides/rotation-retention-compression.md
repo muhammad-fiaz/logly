@@ -195,6 +195,25 @@ app.log.1719045600
 
 If the rotated file already exists, a counter suffix is appended.
 
+A custom namer can override the destination path used when a rotation
+occurs. Pass a callable via the `namer` parameter of `logger.add`:
+
+```python
+def namer(default_path: str) -> str:
+    # `default_path` is the default destination, e.g. "app.log.1719045600"
+    return f"{default_path}.custom"
+
+
+logger.add("app.log", rotation="1 MB", namer=namer)
+```
+
+The namer receives the default rotated path and must return the actual
+destination path (a string or a path-like object). If the namer is not
+callable, returns an invalid value (non-string, empty), or returns a path
+that already exists, the default naming is used, so existing files are
+never overwritten. The namer requires a file path sink; it can be combined
+with any rotation policy, retention policy, or compression codec.
+
 ## Retention Policies
 
 ### Count-Based

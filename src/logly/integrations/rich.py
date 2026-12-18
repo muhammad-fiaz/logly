@@ -22,6 +22,7 @@ Install with::
 
 from __future__ import annotations
 
+import logging
 import sys
 from typing import Any
 
@@ -84,8 +85,12 @@ class LoglyRichSink:
         msg = message.rstrip("\n")
         if msg:
             try:
+                if "\x1b[" in msg and hasattr(self._text_class, "from_ansi"):
+                    text_obj = self._text_class.from_ansi(msg, no_wrap=True)
+                else:
+                    text_obj = self._text_class(msg, no_wrap=True)
                 self._console.print(
-                    self._text_class(msg, no_wrap=True),
+                    text_obj,
                     highlight=False,
                     end="",
                 )
@@ -100,7 +105,7 @@ class LoglyRichSink:
 RichSink = LoglyRichSink
 
 
-class RichHandler:
+class RichHandler(logging.Handler):
     """stdlib ``logging.Handler`` that routes logs through Rich.
 
     Usage::
@@ -122,6 +127,7 @@ class RichHandler:
         Raises:
             ImportError: If ``rich`` is not installed.
         """
+        super().__init__()
         try:
             from rich.logging import RichHandler as _RichHandler  # pragma: no cover
         except ImportError:
@@ -129,7 +135,7 @@ class RichHandler:
 
         self._handler: Any = _RichHandler(*args, **kwargs)
 
-    def emit(self, record: Any) -> None:
+    def emit(self, record: logging.LogRecord) -> None:
         """Emit a log record through Rich."""
         self._handler.emit(record)
 
@@ -137,3 +143,9 @@ class RichHandler:
         """Flush the Rich handler."""
         if hasattr(self._handler, "flush"):
             self._handler.flush()
+
+    def close(self) -> None:
+        """Close the Rich handler."""
+        if hasattr(self._handler, "close"):
+            self._handler.close()
+        super().close()

@@ -114,8 +114,8 @@ pub enum FilterChain {
 impl std::fmt::Debug for FilterChain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::All(_) => write!(f, "FilterChain::All({} filters)", 0),
-            Self::Any(_) => write!(f, "FilterChain::Any({} filters)", 0),
+            Self::All(filters) => write!(f, "FilterChain::All({} filters)", filters.len()),
+            Self::Any(filters) => write!(f, "FilterChain::Any({} filters)", filters.len()),
         }
     }
 }

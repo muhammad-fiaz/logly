@@ -9,4 +9,3 @@ repository.workspace = true
 [dependencies]
 error.workspace = true
 chrono.workspace = true
-config.workspace = true

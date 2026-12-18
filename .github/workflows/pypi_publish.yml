@@ -27,7 +27,7 @@ jobs:
             flat: "cp313-cp313"
           - version: "3.14"
             flat: "cp314-cp314"
-          - version: "3.15.0-rc.2"
+          - version: "3.15"
             flat: "cp315-cp315"
     steps:
       - uses: actions/checkout@v7
@@ -65,7 +65,7 @@ jobs:
             flat: "cp313-cp313"
           - version: "3.14"
             flat: "cp314-cp314"
-          - version: "3.15.0-rc.2"
+          - version: "3.15"
             flat: "cp315-cp315"
     steps:
       - uses: actions/checkout@v7
@@ -74,13 +74,16 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
           sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.1.0
+      - name: Install Rust x86 target
+        run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
-          target: x86
-          args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          sccache: "true"
-          manylinux: auto
+          target: i686-unknown-linux-gnu
+          container: off
+          args: --release --out dist --zig -i python${{ matrix.python.version }}
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
@@ -104,7 +107,7 @@ jobs:
             flat: "cp313-cp313"
           - version: "3.14"
             flat: "cp314-cp314"
-          - version: "3.15.0-rc.2"
+          - version: "3.15"
             flat: "cp315-cp315"
     steps:
       - uses: actions/checkout@v7
@@ -133,7 +136,7 @@ jobs:
       matrix:
         target: [x64, x86]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -165,7 +168,7 @@ jobs:
     strategy:
       matrix:
         python-version:
-          ["3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -197,7 +200,7 @@ jobs:
     strategy:
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15.0-rc.2"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
