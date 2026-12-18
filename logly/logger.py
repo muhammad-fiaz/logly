@@ -702,7 +702,15 @@ class Logger:
             )
 
         if colorize is None:
-            if sink is sys.stderr or sink == "stderr":
+            no_color = os.environ.get("NO_COLOR", "")
+            force_color = os.environ.get("FORCE_COLOR", "")
+            if no_color or os.environ.get("TERM", "").lower() == "dumb":
+                colorize = False
+            elif force_color and force_color != "0":
+                colorize = (
+                    sink is sys.stderr or sink == "stderr" or sink is sys.stdout or sink == "stdout"
+                )
+            elif sink is sys.stderr or sink == "stderr":
                 colorize = hasattr(sys.stderr, "isatty") and sys.stderr.isatty()
             elif sink is sys.stdout or sink == "stdout":
                 colorize = hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
