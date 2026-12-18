@@ -74,12 +74,10 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
           sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+      - name: Install Rust x86 target
+        run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
-        uses: PyO3/maturin-action@v1
-        with:
-          target: x86
-          args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          manylinux: 2_28
+        run: uvx --with ziglang maturin build --release --out dist --target i686-unknown-linux-gnu --zig -i python${{ matrix.python.version }}
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
