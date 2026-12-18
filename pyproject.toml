@@ -94,7 +94,7 @@ elasticsearch = [
     "elasticsearch>=8.0",
 ]
 sentry = [
-    "sentry-sdk>=2.0",
+    "sentry-sdk>=2.64.0",
 ]
 celery = [
     "celery>=5.0",
@@ -123,7 +123,7 @@ discord = [
     "aiohttp>=3.0",
 ]
 slack = [
-    "slack-sdk>=3.0",
+    "slack-sdk>=3.43.0",
 ]
 # Built-in integrations (no extra needed, stdlib only):
 # stdlib, propagate, http, email, datadog, seq, telemetry, loki, logstash, graylog
@@ -172,7 +172,7 @@ all = [
     "opentelemetry-sdk>=1.20",
     "prometheus-client>=0.20",
     "elasticsearch>=8.0",
-    "sentry-sdk>=2.0",
+    "sentry-sdk>=2.64.0",
     "celery>=5.0",
     "uvicorn>=0.20",
     "redis>=4.0",
@@ -181,7 +181,7 @@ all = [
     "pymongo>=4.0",
     "psycopg2-binary>=2.9",
     "aiohttp>=3.0",
-    "slack-sdk>=3.0",
+    "slack-sdk>=3.43.0",
     "apscheduler>=3.10",
     "rq>=1.10",
     "click>=8.0",
