@@ -8,13 +8,39 @@ description = "A Rust-powered, high-performance logging library for Python with 
 authors = [
   { name = "muhammad-fiaz", email = "contact@muhammadfiaz.com" },
 ]
-license = { file = "LICENSE" }
+license = { file = "LICENSE", content-type="text/plain" }
 readme = { file = "README.md", content-type = "text/markdown" }
 dynamic = ["version"]
 requires-python = ">=3.10"
+keywords = ["logly", "logging", "logger", "log", "rust", "pyo3", "structured-logging"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Topic :: System :: Logging",
+    "Intended Audience :: Developers",
+    "Natural Language :: English",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: Implementation :: PyPy",
+]
 dependencies = [
     "typing_extensions>=4.0; python_version < '3.11'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/muhammad-fiaz/logly"
+Documentation = "https://muhammad-fiaz.github.io/logly/"
+Repository = "https://github.com/muhammad-fiaz/logly"
+Issues = "https://github.com/muhammad-fiaz/logly/issues"
 
 [dependency-groups]
 dev = [
@@ -195,6 +221,7 @@ disallow_untyped_defs = false
 
 [tool.pytest.ini_options]
 minversion = "6.0"
+testpaths = ["tests"]
 addopts = "--cov=logly --cov-report term-missing --no-cov-on-fail"
 
 [tool.coverage.report]

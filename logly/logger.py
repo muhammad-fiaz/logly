@@ -228,6 +228,7 @@ def _validate_sink_args(
     rotation: str | int | object | None,
     retention: int | str | object | None,
     compression: str | object | None,
+    namer: Callable[[str], str | os.PathLike] | None,
     mode: str,
     buffering: int,
     opener: Callable[..., object] | None,
@@ -319,6 +320,12 @@ def _validate_sink_args(
         else:
             raise TypeError(f"invalid compression codec: {compression!r}")
 
+    if namer is not None:
+        if not callable(namer):
+            raise TypeError(f"namer must be a callable or None, got {namer!r}")
+        if not _is_path_sink(sink):
+            raise ValueError("namer requires a file path sink (it customizes rotated file names)")
+
     if _is_path_sink(sink) and (opener is not None or buffering != 1 or encoding != "utf-8"):
         # Such sinks are opened in Python (see Logger.add), which cannot
         # rotate, retain, compress, delay, or watch.
@@ -326,12 +333,13 @@ def _validate_sink_args(
             rotation is not None
             or retention is not None
             or compression is not None
+            or namer is not None
             or delay
             or watch
         ):
             raise ValueError(
                 "opener, buffering, and encoding require a plain file sink "
-                "without rotation, retention, compression, delay, or watch"
+                "without rotation, retention, compression, namer, delay, or watch"
             )
 
     if not _is_path_sink(sink):
@@ -414,6 +422,9 @@ class Level:
         return self._severity_key() >= other._severity_key()
 
 
+_EMPTY_CONTEXT: Final[dict[str, object]] = {}
+
+
 def _current_context() -> dict[str, object]:
     """Return a copy of the current context variables.
 
@@ -421,7 +432,12 @@ def _current_context() -> dict[str, object]:
         A dictionary containing all currently bound context values.
         Returns an empty dict if no context is set.
     """
-    return dict(_context.get() or {})
+    current = _context.get()
+    if not current:
+        # Shared immutable empty mapping: callers only read or copy it, so
+        # the common unbound case avoids allocating a dict per log call.
+        return _EMPTY_CONTEXT
+    return dict(current)
 
 
 def _diagnose_suffix(exc: BaseException, *, max_frames: int = 16, max_vars: int = 12) -> str | None:
@@ -552,6 +568,7 @@ class Logger:
         rotation: str | int | object | None = None,
         retention: int | str | object | None = None,
         compression: str | object | None = None,
+        namer: Callable[[str], str | os.PathLike] | None = None,
         enqueue: bool = False,
         colorize: bool | None = None,
         backtrace: bool = True,
@@ -599,6 +616,11 @@ class Logger:
                 (``"30 days"``), or ``None``.
             compression: Compression codec (``"gzip"``, ``"zip"``, ``"bz2"``,
                 ``"xz"``, ``"zstd"``, or ``None``).
+            namer: Custom rotated-file naming function for file sinks.
+                It receives the default rotated path and returns the
+                destination path for the rotated file (a string or a
+                path-like object). Invalid or already-existing results
+                fall back to the default naming.
             enqueue: If ``True``, dispatch through a background worker.
             colorize: ANSI color override. ``None`` = auto-detect,
                 ``True`` = force on, ``False`` = force off.
@@ -658,6 +680,7 @@ class Logger:
             rotation=rotation,
             retention=retention,
             compression=compression,
+            namer=namer,
             mode=mode,
             buffering=buffering,
             opener=opener,
@@ -810,6 +833,7 @@ class Logger:
             rotation=rotation,
             retention=retention,
             compression=compression,
+            namer=namer,
             delay=delay,
             watch=watch,
             mode=mode,
@@ -832,12 +856,14 @@ class Logger:
                 "rotation": rotation,
                 "retention": retention,
                 "compression": compression,
+                "namer": namer,
                 "enqueue": enqueue,
                 "colorize": colorize,
                 "backtrace": backtrace,
                 "diagnose": diagnose,
                 "filter": filter,
                 "serialize": serialize,
+                "pretty_json": pretty_json,
                 "patch": patch,
                 "encoding": encoding,
                 "delay": delay,
@@ -914,7 +940,9 @@ class Logger:
 
     def catch(
         self,
-        exception: type[BaseException] | tuple[type[BaseException], ...] | None = Exception,
+        exception: (
+            type[BaseException] | tuple[type[BaseException], ...] | Callable[..., Any] | None
+        ) = Exception,
         *,
         level: str = "ERROR",
         reraise: bool = False,
@@ -922,7 +950,7 @@ class Logger:
         exclude: type[BaseException] | tuple[type[BaseException], ...] | None = None,
         default: object = None,
         message: str | None = None,
-    ) -> _CatchContext:
+    ) -> Any:
         """Return a decorator/context manager that logs caught exceptions.
 
         Works as a context manager, an async context manager, and a decorator
@@ -955,6 +983,20 @@ class Logger:
             def critical_function():
                 raise ValueError("Error")
         """
+        if callable(exception) and not (
+            isinstance(exception, type) and issubclass(exception, BaseException)
+        ):
+            return _CatchContext(
+                self,
+                reraise=reraise,
+                level=level,
+                onerror=onerror,
+                exception_type=Exception,
+                exclude=exclude,
+                default=default,
+                message=message,
+            )(exception)
+
         return _CatchContext(
             self,
             reraise=reraise,
@@ -1185,7 +1227,7 @@ class Logger:
         extra: dict[str, object] | None = None,
         patcher: PatchCallable | None = None,
         activation: list[tuple[str, bool]] | None = None,
-    ) -> None:
+    ) -> list[int]:
         """Update the current logging configuration.
 
         All parameters are optional. If ``handlers`` is provided, existing
@@ -1223,6 +1265,7 @@ class Logger:
                         str(lvl_icon) if lvl_icon else None,
                     )
 
+        added_ids: list[int] = []
         if handlers is not None:
             prepared: list[tuple[object, dict[str, Any]]] = []
             for handler in handlers:
@@ -1235,6 +1278,7 @@ class Logger:
                     rotation=h.get("rotation"),
                     retention=h.get("retention"),
                     compression=h.get("compression"),
+                    namer=h.get("namer"),
                     mode=h.get("mode", "a"),
                     buffering=h.get("buffering", 1),
                     opener=h.get("opener"),
@@ -1246,7 +1290,7 @@ class Logger:
                 prepared.append((sink, h))
             self.remove()
             for sink, h in prepared:
-                self.add(sink, **h)  # type: ignore[arg-type]
+                added_ids.append(self.add(sink, **h))  # type: ignore[arg-type]
 
         if extra is not None:
             self._bound.update(extra)
@@ -1260,6 +1304,8 @@ class Logger:
                     self.enable(name_pattern)
                 else:
                     self.disable(name_pattern)
+
+        return added_ids
 
     def reinstall(self, handler_id: int | None = None) -> None:
         """Remove and re-add a handler by its ID.
@@ -1392,6 +1438,13 @@ class Logger:
         if self._name in self._disabled:
             return None
         level_name = resolve_level_name(str(level)) if isinstance(level, int) else str(level)
+        level_no = level if isinstance(level, int) else inspect_level(level_name)[1]
+        min_level = self._native.min_level()
+        if min_level is None:
+            if not self._options.record:
+                return None
+        elif level_no < min_level:
+            return None
 
         template_type: Any = _TemplateString
         if (
@@ -1441,12 +1494,19 @@ class Logger:
                 else:
                     effective_kwargs = dict(kwargs) if kwargs else {}
 
-                rendered = render_message(
-                    message_str,
-                    args if args else None,
-                    effective_kwargs if effective_kwargs else None,
-                    lazy=self._options.lazy,
-                )
+                if args or effective_kwargs:
+                    rendered = render_message(
+                        message_str,
+                        args if args else None,
+                        effective_kwargs if effective_kwargs else None,
+                        lazy=self._options.lazy,
+                    )
+                else:
+                    # Nothing to substitute: skip the native formatting call.
+                    # This also matches the reference semantics of only
+                    # applying `str.format()` when arguments are provided,
+                    # so literal braces in plain messages stay untouched.
+                    rendered = message_str
 
         if self._bound:
             extra_map: dict[str, object] = {**self._bound, **_current_context()}
@@ -2014,6 +2074,11 @@ class _CatchContext:
         """
         import functools
 
+        if isinstance(func, type):
+            raise TypeError(
+                "Invalid object decorated with 'catch()', it must be a function, not a class"
+            )
+
         if inspect.isasyncgenfunction(func):
 
             @functools.wraps(func)
@@ -2058,7 +2123,7 @@ class _CatchContext:
                         self._log_and_handle(exc)
                         if self._reraise:
                             raise
-                        return
+                        return self._default
                     raise
 
             return _catch_gen_wrapper

@@ -14,6 +14,8 @@ config.workspace = true
 error.workspace = true
 filter.workspace = true
 format.workspace = true
-levels.workspace = true
 record.workspace = true
 rotate.workspace = true
+
+[dev-dependencies]
+levels.workspace = true
