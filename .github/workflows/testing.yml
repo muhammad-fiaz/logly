@@ -219,7 +219,11 @@ jobs:
       - name: Install Rust x86 target
         run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
-        run: uv run --group dev --with ziglang maturin build --release --out dist --target i686-unknown-linux-gnu --zig --find-interpreter --compatibility off
+        uses: PyO3/maturin-action@v1
+        with:
+          target: i686-unknown-linux-gnu
+          container: off
+          args: --release --out dist --zig --find-interpreter --compatibility off
       - name: Verify wheel exists
         run: ls -la dist/
 

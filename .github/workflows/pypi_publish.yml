@@ -79,7 +79,11 @@ jobs:
       - name: Install Rust x86 target
         run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
-        run: uvx --with ziglang maturin build --release --out dist --target i686-unknown-linux-gnu --zig -i python${{ matrix.python.version }}
+        uses: PyO3/maturin-action@v1
+        with:
+          target: i686-unknown-linux-gnu
+          container: off
+          args: --release --out dist --zig -i python${{ matrix.python.version }}
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
