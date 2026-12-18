@@ -116,11 +116,18 @@ jobs:
         with:
           key: test-${{ matrix.os }}-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync --group dev
-          uv run --group dev maturin develop --release
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --group dev --no-install-package mypy
+          else
+            uv sync --group dev
+          fi
+          uv run --no-sync maturin develop --release
       - name: Test with pytest
-        run: uv run --group dev pytest
+        run: uv run --no-sync pytest
       - name: Upload coverage to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         uses: codecov/codecov-action@v7
@@ -157,12 +164,19 @@ jobs:
         with:
           key: test-windows-x86-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync
-          uv run maturin develop --release --target i686-pc-windows-msvc
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --no-install-package mypy
+          else
+            uv sync
+          fi
+          uv run --no-sync maturin develop --release --target i686-pc-windows-msvc
           uv pip install pytest pytest-cov
       - name: Test with pytest
-        run: uv run pytest
+        run: uv run --no-sync pytest
 
   testing-windows-arm64:
     name: Tests (Python ${{ matrix.python-version }}, windows-11-arm)
@@ -193,12 +207,19 @@ jobs:
         with:
           key: test-windows-arm64-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync
-          uv run maturin develop --release --target aarch64-pc-windows-msvc
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --no-install-package mypy
+          else
+            uv sync
+          fi
+          uv run --no-sync maturin develop --release --target aarch64-pc-windows-msvc
           uv pip install pytest pytest-cov
       - name: Test with pytest
-        run: uv run pytest
+        run: uv run --no-sync pytest
 
   testing-linux-x86:
     name: Tests (Python ${{ matrix.python-version }}, ubuntu-latest x86)
@@ -253,8 +274,15 @@ jobs:
         with:
           key: test-linux-aarch64-${{ matrix.python-version }}
       - name: Install Dependencies
+        shell: bash
         run: |
-          uv sync --group dev
-          uv run --group dev maturin develop --release
+          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+            # mypy's optional faster-cache dependency (meteorjson) does not
+            # build on Python 3.16 yet; the tests do not need mypy.
+            uv sync --group dev --no-install-package mypy
+          else
+            uv sync --group dev
+          fi
+          uv run --no-sync maturin develop --release
       - name: Test with pytest
-        run: uv run --group dev pytest
+        run: uv run --no-sync pytest
