@@ -46,10 +46,12 @@ Issues = "https://github.com/muhammad-fiaz/logly/issues"
 dev = [
     "maturin>=1.14.1",
     "mypy[faster-cache]>=2.1.0",
-    "prek>=0.4.5",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "ruff>=0.15.18",
+]
+hooks = [
+    "prek>=0.4.5",
 ]
 typing = [
     "basedpyright>=1.39.8",
