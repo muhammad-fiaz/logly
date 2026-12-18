@@ -74,6 +74,8 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
           sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.1.0
       - name: Install Rust x86 target
         run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
