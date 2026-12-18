@@ -83,11 +83,11 @@ jobs:
           uv sync --group dev
           uv run --group dev maturin develop --release
       - name: Ruff format check
-        run: uv run --group dev ruff format logly tests --check
+        run: uv run --group dev ruff format src/logly tests --check
       - name: Lint with ruff
         run: uv run --group dev ruff check .
       - name: mypy check
-        run: uv run --group dev mypy logly tests
+        run: uv run --group dev mypy src/logly tests
 
   testing:
     name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})

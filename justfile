@@ -39,13 +39,13 @@
   cargo fmt --all -- --check
 
 @mypy:
-  uv run --group dev mypy logly tests
+  uv run --group dev mypy src/logly tests
 
 @ruff-check:
-  uv run --group dev ruff check logly tests --fix
+  uv run --group dev ruff check src/logly tests --fix
 
 @ruff-format:
-  uv run --group dev ruff format logly tests
+  uv run --group dev ruff format src/logly tests
 
 @test *args="":
   cargo test --workspace

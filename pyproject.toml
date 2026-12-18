@@ -195,6 +195,7 @@ all = [
 ]
 
 [tool.maturin]
+python-source = "src"
 module-name = "logly._logly"
 binding = "pyo3"
 features = ["pyo3/extension-module"]
@@ -205,7 +206,7 @@ disallow_untyped_defs = true
 ignore_missing_imports = true
 
 [tool.basedpyright]
-include = ["logly", "tests"]
+include = ["src/logly", "tests"]
 typeCheckingMode = "basic"
 # Integration modules use optional dependencies. Their availability is checked
 # at runtime and covered by the integration test suite, so the base install
