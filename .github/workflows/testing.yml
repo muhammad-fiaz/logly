@@ -219,7 +219,6 @@ jobs:
         with:
           target: x86
           args: --release --out dist --find-interpreter --compatibility off
-          sccache: "true"
           manylinux: 2_28
       - name: Verify wheel exists
         run: ls -la dist/

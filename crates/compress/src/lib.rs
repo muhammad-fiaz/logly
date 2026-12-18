@@ -299,7 +299,9 @@ pub fn cleanup_old_archives_with(
     candidates.sort_by(|a, b| {
         let ma = a.metadata().and_then(|m| m.modified()).ok();
         let mb = b.metadata().and_then(|m| m.modified()).ok();
-        mb.cmp(&ma).then_with(|| b.cmp(a))
+        mb.cmp(&ma)
+            .then_with(|| b.as_os_str().len().cmp(&a.as_os_str().len()))
+            .then_with(|| b.cmp(a))
     });
 
     let mut to_remove = Vec::new();

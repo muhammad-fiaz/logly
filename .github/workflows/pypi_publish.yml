@@ -79,7 +79,6 @@ jobs:
         with:
           target: x86
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          sccache: "true"
           manylinux: 2_28
       - name: Upload wheel
         uses: actions/upload-artifact@v7
