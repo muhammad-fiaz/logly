@@ -108,7 +108,6 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env
 .venv
 env/
 venv/
@@ -140,7 +139,6 @@ dmypy.json
 
 # editors
 .idea
-.vscode
 
 # Rust
 /target
@@ -163,3 +161,5 @@ test_results/
 *.json
 !**/package.json
 
+config.bat
+node_modules
