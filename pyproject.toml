@@ -45,7 +45,7 @@ Issues = "https://github.com/muhammad-fiaz/logly/issues"
 [dependency-groups]
 dev = [
     "maturin>=1.14.1",
-    "mypy[faster-cache]>=2.1.0",
+    "mypy>=2.1.0",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "ruff>=0.15.18",
