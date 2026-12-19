@@ -19,7 +19,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "maturin>=1.14.1",
-    "mypy[faster-cache]>=2.1.0",
+    "mypy>=2.1.0",
     "prek>=0.4.5",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
