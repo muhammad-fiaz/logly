@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
+      - dev
   pull_request:
     branches:
       - main
+      - dev
 
 env:
   CARGO_TERM_COLOR: always
@@ -173,8 +175,8 @@ jobs:
           else
             uv sync
           fi
+          uv pip install maturin pytest pytest-cov
           uv run --no-sync maturin develop --release --target i686-pc-windows-msvc
-          uv pip install pytest pytest-cov
       - name: Test with pytest
         run: uv run --no-sync pytest
 
@@ -216,8 +218,8 @@ jobs:
           else
             uv sync
           fi
+          uv pip install maturin pytest pytest-cov
           uv run --no-sync maturin develop --release --target aarch64-pc-windows-msvc
-          uv pip install pytest pytest-cov
       - name: Test with pytest
         run: uv run --no-sync pytest
 

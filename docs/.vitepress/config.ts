@@ -11,6 +11,7 @@ export const GTM_ID = "GTM-P4M9T8ZR";
 
 // Google AdSense Client ID
 export const ADSENSE_CLIENT_ID = "ca-pub-2040560600290490";
+export const CLARITY_ID = "z5vdzih779";
 
 export const KEYWORDS =
   "logly, python, logging, rust, performance, structured-logging, fastapi, django, flask, high-performance, developer-tools, pyo3";
@@ -157,7 +158,6 @@ gtag('config', '${GA_ID}');`,
         crossorigin: "anonymous",
       },
     ],
-
     // Microsoft Clarity
     [
       "script",
@@ -166,7 +166,7 @@ gtag('config', '${GA_ID}');`,
         c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
         t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
         y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);
-      })(window, document, "clarity", "script", "z5vdzih779");`,
+      })(window, document, "clarity", "script", "${CLARITY_ID}");`,
     ],
   ],
 
