@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
+        if: github.event_name == 'release'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
@@ -75,6 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
+        if: github.event_name == 'release'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
@@ -117,6 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
+        if: github.event_name == 'release'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
@@ -149,6 +152,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.target }}
       - name: Set version from tag
+        if: github.event_name == 'release'
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -181,6 +185,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           architecture: arm64
       - name: Set version from tag
+        if: github.event_name == 'release'
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -212,6 +217,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Set version from tag
+        if: github.event_name == 'release'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
@@ -237,6 +243,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Set version from tag
+        if: github.event_name == 'release'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Building version: $VERSION"
