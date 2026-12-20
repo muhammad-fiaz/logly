@@ -102,7 +102,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-26]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16.0-alpha.3"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -117,6 +117,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -124,7 +125,7 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: |
-          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
             # mypy's optional faster-cache dependency (meteorjson) does not
             # build on Python 3.16 yet; the tests do not need mypy.
             uv sync --group dev --no-install-package mypy
@@ -148,7 +149,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16.0-alpha.3"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -162,6 +163,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
           architecture: x86
       - name: Install Rust x86 target
         run: rustup target add i686-pc-windows-msvc
@@ -172,7 +174,7 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: |
-          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
             # mypy's optional faster-cache dependency (meteorjson) does not
             # build on Python 3.16 yet; the tests do not need mypy.
             uv sync --no-install-package mypy
@@ -205,6 +207,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
           architecture: arm64
       - name: Install Rust aarch64 target
         run: rustup target add aarch64-pc-windows-msvc
@@ -215,7 +218,7 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: |
-          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
             # mypy's optional faster-cache dependency (meteorjson) does not
             # build on Python 3.16 yet; the tests do not need mypy.
             uv sync --no-install-package mypy
@@ -234,13 +237,14 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16.0-alpha.3"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
       - name: Install Rust x86 target
@@ -261,7 +265,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16.0-alpha.3"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -275,6 +279,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -282,7 +287,7 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: |
-          if [[ "${{ matrix.python-version }}" == "3.16.0-alpha.3" ]]; then
+          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
             # mypy's optional faster-cache dependency (meteorjson) does not
             # build on Python 3.16 yet; the tests do not need mypy.
             uv sync --group dev --no-install-package mypy
