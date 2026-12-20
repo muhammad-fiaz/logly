@@ -14,6 +14,10 @@ permissions:
   # Required for PyPI Trusted Publishing.
   id-token: write
 
+concurrency:
+  group: pypi-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   linux-x86_64:
     name: Linux (x86_64, Python ${{ matrix.python.version }})
@@ -34,6 +38,10 @@ jobs:
             flat: "cp314-cp314"
           - version: "3.15"
             flat: "cp315-cp315"
+          - version: "3.13t"
+            flat: "cp313-cp313t"
+          - version: "3.14t"
+            flat: "cp314-cp314t"
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
@@ -82,7 +90,7 @@ jobs:
           echo "Building version: $VERSION"
           sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.1.0
+        uses: astral-sh/setup-uv@v10.4.2
       - name: Install Rust x86 target
         run: rustup target add i686-unknown-linux-gnu
       - name: Build wheel
@@ -116,6 +124,10 @@ jobs:
             flat: "cp314-cp314"
           - version: "3.15"
             flat: "cp315-cp315"
+          - version: "3.13t"
+            flat: "cp313-cp313t"
+          - version: "3.14t"
+            flat: "cp314-cp314t"
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
@@ -144,7 +156,12 @@ jobs:
       matrix:
         target: [x64, x86]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t"]
+        exclude:
+          - target: x86
+            python-version: "3.13t"
+          - target: x86
+            python-version: "3.14t"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -210,7 +227,7 @@ jobs:
     strategy:
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -277,7 +294,7 @@ jobs:
       - name: List artifacts
         run: ls -la dist/
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.1.0
+        uses: astral-sh/setup-uv@v10.4.2
       - name: Publish to PyPI
         run: uv publish --trusted-publishing always dist/*
 
