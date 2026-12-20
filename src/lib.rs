@@ -1878,7 +1878,7 @@ fn parse_rich_markup(text: &str, colorize: bool) -> String {
 // initializer itself must be underscore-prefixed; the lint's concern about
 // calling underscore-named helpers does not apply to a PyO3 module symbol.
 #[allow(clippy::used_underscore_items)]
-#[pymodule]
+#[pymodule(gil_used = false)]
 fn _logly(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLogger>()?;
     module.add_class::<PyHttpJsonSink>()?;

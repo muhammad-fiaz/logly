@@ -133,6 +133,10 @@ jobs:
             uv sync --group dev
           fi
           uv run --no-sync maturin develop --release
+      - name: Verify free-threaded GIL disabled
+        if: endsWith(matrix.python-version, 't')
+        run: |
+          uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
         run: uv run --no-sync pytest
       - name: Upload coverage to Codecov
@@ -183,6 +187,10 @@ jobs:
           fi
           uv pip install maturin pytest pytest-cov
           uv run --no-sync maturin develop --release --target i686-pc-windows-msvc
+      - name: Verify free-threaded GIL disabled
+        if: endsWith(matrix.python-version, 't')
+        run: |
+          uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
         run: uv run --no-sync pytest
 
@@ -227,6 +235,10 @@ jobs:
           fi
           uv pip install maturin pytest pytest-cov
           uv run --no-sync maturin develop --release --target aarch64-pc-windows-msvc
+      - name: Verify free-threaded GIL disabled
+        if: endsWith(matrix.python-version, 't')
+        run: |
+          uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
         run: uv run --no-sync pytest
 
@@ -295,5 +307,9 @@ jobs:
             uv sync --group dev
           fi
           uv run --no-sync maturin develop --release
+      - name: Verify free-threaded GIL disabled
+        if: endsWith(matrix.python-version, 't')
+        run: |
+          uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
         run: uv run --no-sync pytest

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   # Required for PyPI Trusted Publishing.
   id-token: write
 
@@ -44,8 +44,10 @@ jobs:
             flat: "cp314-cp314t"
           - version: "3.15t"
             flat: "cp315-cp315t"
-          - version: "3.16.0-alpha.3"
+          - version: "3.16"
             flat: "cp316-cp316"
+          - version: "3.16t"
+            flat: "cp316-cp316t"
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
@@ -134,8 +136,10 @@ jobs:
             flat: "cp314-cp314t"
           - version: "3.15t"
             flat: "cp315-cp315t"
-          - version: "3.16.0-alpha.3"
+          - version: "3.16"
             flat: "cp316-cp316"
+          - version: "3.16t"
+            flat: "cp316-cp316t"
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
