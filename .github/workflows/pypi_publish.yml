@@ -38,16 +38,10 @@ jobs:
             flat: "cp314-cp314"
           - version: "3.15"
             flat: "cp315-cp315"
-          - version: "3.13t"
-            flat: "cp313-cp313t"
           - version: "3.14t"
             flat: "cp314-cp314t"
           - version: "3.15t"
             flat: "cp315-cp315t"
-          - version: "3.16"
-            flat: "cp316-cp316"
-          - version: "3.16t"
-            flat: "cp316-cp316t"
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
@@ -130,16 +124,10 @@ jobs:
             flat: "cp314-cp314"
           - version: "3.15"
             flat: "cp315-cp315"
-          - version: "3.13t"
-            flat: "cp313-cp313t"
           - version: "3.14t"
             flat: "cp314-cp314t"
           - version: "3.15t"
             flat: "cp315-cp315t"
-          - version: "3.16"
-            flat: "cp316-cp316"
-          - version: "3.16t"
-            flat: "cp316-cp316t"
     steps:
       - uses: actions/checkout@v7
       - name: Set version from tag
@@ -168,10 +156,8 @@ jobs:
       matrix:
         target: [x64, x86]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
         exclude:
-          - target: x86
-            python-version: "3.13t"
           - target: x86
             python-version: "3.14t"
           - target: x86
@@ -211,7 +197,7 @@ jobs:
     strategy:
       matrix:
         python-version:
-          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -245,7 +231,7 @@ jobs:
     strategy:
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.13t", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
