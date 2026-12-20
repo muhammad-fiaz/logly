@@ -38,7 +38,7 @@ use bzip2::write::BzEncoder;
 use error::{LoglyError, LoglyResult};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use xz2::write::XzEncoder;
 use zstd::Encoder as ZstdEncoder;
 
@@ -164,11 +164,14 @@ fn write_compressed_artifact(
     file_ext: &str,
     write_payload: impl FnOnce(&mut std::fs::File, &mut std::fs::File) -> LoglyResult<()>,
 ) -> LoglyResult<std::path::PathBuf> {
-    let output = path.with_extension(format!(
-        "{}.{}",
-        path.extension().unwrap_or_default().to_string_lossy(),
-        file_ext
-    ));
+    let output = if let Some(ext) = path.extension().filter(|e| !e.is_empty()) {
+        path.with_extension(format!("{}.{}", ext.to_string_lossy(), file_ext))
+    } else {
+        let mut os = path.as_os_str().to_owned();
+        os.push(".");
+        os.push(file_ext);
+        std::path::PathBuf::from(os)
+    };
     let mut tmp_name = output.as_os_str().to_owned();
     tmp_name.push(".part");
     let tmp = std::path::PathBuf::from(tmp_name);
@@ -231,6 +234,36 @@ pub fn cleanup_old_archives(
     keep_count: Option<u32>,
     max_age_secs: Option<u64>,
 ) -> LoglyResult<()> {
+    cleanup_old_archives_with(dir, base_name, &[], keep_count, max_age_secs)
+}
+
+/// Deletes old rotated files, including explicitly managed paths.
+///
+/// Behaves like [`cleanup_old_archives`], but additionally considers
+/// `managed_paths` - files known to belong to the sink even though their
+/// names do not follow the default rotation pattern (for example rotated
+/// files renamed by a custom naming function). Duplicates between the
+/// directory scan and `managed_paths` are pruned only once, and paths that
+/// no longer exist are ignored.
+///
+/// # Arguments
+///
+/// * `dir` - Directory to scan for archives.
+/// * `base_name` - Prefix to match archive filenames against.
+/// * `managed_paths` - Extra files owned by the sink, regardless of name.
+/// * `keep_count` - Maximum number of files to retain.
+/// * `max_age_secs` - Maximum age in seconds before a file is deleted.
+///
+/// # Errors
+///
+/// Returns a [`LoglyError::Compression`] if directory listing fails.
+pub fn cleanup_old_archives_with(
+    dir: &Path,
+    base_name: &str,
+    managed_paths: &[PathBuf],
+    keep_count: Option<u32>,
+    max_age_secs: Option<u64>,
+) -> LoglyResult<()> {
     let extensions = ["gz", "zip", "bz2", "xz", "zst"];
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
 
@@ -252,10 +285,23 @@ pub fn cleanup_old_archives(
         }
     }
 
+    for path in managed_paths {
+        if path.exists() {
+            candidates.push(path.clone());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|p| {
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        seen.insert(key)
+    });
+
     candidates.sort_by(|a, b| {
         let ma = a.metadata().and_then(|m| m.modified()).ok();
         let mb = b.metadata().and_then(|m| m.modified()).ok();
         mb.cmp(&ma)
+            .then_with(|| b.as_os_str().len().cmp(&a.as_os_str().len()))
+            .then_with(|| b.cmp(a))
     });
 
     let mut to_remove = Vec::new();
@@ -557,7 +603,7 @@ mod tests {
         let path = create_test_file(&dir, "empty_test.log", b"");
         let compressed = compress_file(&path, &CompressionCodec::Gzip).unwrap();
         let decompressed = decompress_gzip(&compressed).unwrap();
-        assert!(decompressed.is_empty());
+        assert_eq!(decompressed.len(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

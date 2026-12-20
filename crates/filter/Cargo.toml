@@ -7,6 +7,5 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-error.workspace = true
 levels.workspace = true
 record.workspace = true

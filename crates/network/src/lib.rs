@@ -434,16 +434,14 @@ impl BatchHttpJsonSink {
             .read()
             .map_err(|_| LoglyError::Sink("config lock is unavailable".to_owned()))?;
 
-        let body = serde_json::json!({
-            "message": line,
-            "timestamp": SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
-        });
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .to_string();
 
         // Convert to JsonLogRecord-like structure for batching
         let json_record = JsonLogRecord {
-            timestamp: body["timestamp"].as_str().unwrap_or("0").to_owned(),
+            timestamp: ts,
             level: String::new(),
             level_priority: 0,
             message: line.to_owned(),
@@ -627,9 +625,19 @@ impl TcpSink {
 
         if let Some(ref mut stream) = *guard {
             let data = format!("{}{}", message, delimiter.delimiter);
-            stream
-                .write_all(data.as_bytes())
-                .map_err(|e| LoglyError::Sink(format!("TCP send failed: {e}")))?;
+            if stream.write_all(data.as_bytes()).is_err() {
+                drop(guard);
+                self.reconnect()?;
+                let mut guard = self
+                    .stream
+                    .lock()
+                    .map_err(|_| LoglyError::Sink("stream lock is unavailable".to_owned()))?;
+                if let Some(ref mut stream) = *guard {
+                    stream
+                        .write_all(data.as_bytes())
+                        .map_err(|e| LoglyError::Sink(format!("TCP send failed: {e}")))?;
+                }
+            }
         }
 
         Ok(())

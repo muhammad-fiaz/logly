@@ -137,3 +137,25 @@ class TestRichHandler:
         with patch.dict(sys.modules, {"rich.logging": mock_logging}):
             handler = RichHandler()
             handler.flush()
+
+    def test_is_stdlib_logging_handler(self) -> None:
+        import logging
+
+        mock_handler = MagicMock()
+        mock_logging = MagicMock()
+        mock_logging.RichHandler.return_value = mock_handler
+        with patch.dict(sys.modules, {"rich.logging": mock_logging}):
+            handler = RichHandler()
+            assert isinstance(handler, logging.Handler)
+            handler.close()
+
+    def test_write_ansi_uses_from_ansi(self) -> None:
+        mock_console = MagicMock()
+        mock_text_cls = MagicMock()
+        sink = object.__new__(LoglyRichSink)
+        sink._console = mock_console
+        sink._text_class = mock_text_cls
+
+        sink.write("\x1b[32mhello\x1b[0m\n")
+        mock_text_cls.from_ansi.assert_called_once_with("\x1b[32mhello\x1b[0m", no_wrap=True)
+        mock_console.print.assert_called_once()
