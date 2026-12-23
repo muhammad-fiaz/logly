@@ -17,9 +17,12 @@ use filter::LevelFilter;
 use format::{JsonFormatter, TemplateFormatter};
 use levels::{level, levels, register_level_with_icon};
 use pyo3::IntoPyObject;
-use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use sink::{ConsoleSink, EnqueueSink, FileSink, Stream};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 // Network sink imports
@@ -342,6 +345,36 @@ impl sink::Sink for PatchedSink {
     fn close(&self) -> Result<(), LoglyError> {
         self.inner.close()
     }
+}
+
+/// Converts a Python callable into a rotated-path namer.
+///
+/// The callable receives the default rotated path and must return a path
+/// (a string or a path-like object). Failures are swallowed: the namer is a
+/// best-effort customization, so an exception or an invalid result falls
+/// back to the default destination. This keeps a misbehaving namer from
+/// breaking logging or overwriting existing files.
+fn py_namer_to_resolver(namer: Py<PyAny>) -> sink::RotatedPathNamer {
+    Arc::new(move |default: &Path| {
+        Python::attach(|py| {
+            let arg = default.to_string_lossy();
+            let Ok(result) = namer.bind(py).call1((arg.as_ref(),)) else {
+                return default.to_path_buf();
+            };
+            result
+                .extract::<String>()
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    result
+                        .extract::<PathBuf>()
+                        .ok()
+                        .filter(|p| !p.as_os_str().to_string_lossy().trim().is_empty())
+                })
+                .unwrap_or_else(|| default.to_path_buf())
+        })
+    })
 }
 
 fn resolve_filter(
@@ -713,6 +746,8 @@ fn strip_formatter_tags(text: &str) -> String {
 #[pyclass(name = "_Logger")]
 struct PyLogger {
     engine: Mutex<LoggerEngine>,
+    sink_levels: Mutex<HashMap<u64, i32>>,
+    min_level_cache: AtomicI64,
     name: String,
     started_epoch_secs: f64,
 }
@@ -733,6 +768,8 @@ impl PyLogger {
     fn new() -> Self {
         Self {
             engine: Mutex::new(LoggerEngine::new()),
+            sink_levels: Mutex::new(HashMap::new()),
+            min_level_cache: AtomicI64::new(i64::MAX),
             name: String::from("logly"),
             started_epoch_secs: now_epoch_secs(),
         }
@@ -750,6 +787,7 @@ impl PyLogger {
         rotation = None,
         retention = None,
         compression = None,
+        namer = None,
         delay = false,
         watch = false,
         mode = "a",
@@ -775,6 +813,7 @@ impl PyLogger {
         rotation: Option<Py<PyAny>>,
         retention: Option<Py<PyAny>>,
         compression: Option<Py<PyAny>>,
+        namer: Option<Py<PyAny>>,
         delay: bool,
         watch: bool,
         mode: &str,
@@ -782,8 +821,9 @@ impl PyLogger {
         filter: Option<Py<PyAny>>,
         patch: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
-        let level_filter: Arc<dyn filter::Filter> =
-            Arc::new(LevelFilter::new(levels::level(level).map_err(to_py_error)?));
+        let level_obj = levels::level(level).map_err(to_py_error)?;
+        let min_priority = level_obj.priority();
+        let level_filter: Arc<dyn filter::Filter> = Arc::new(LevelFilter::new(level_obj));
         let custom_filter = resolve_filter(py, filter)?;
         let filter_chain: Box<dyn filter::Filter> =
             Box::new(filter::FilterChain::all(vec![level_filter, custom_filter]));
@@ -855,22 +895,53 @@ impl PyLogger {
             }
         };
 
+        if let Some(ref n) = namer
+            && !n.bind(py).is_callable()
+        {
+            return Err(PyTypeError::new_err("namer must be a callable or None"));
+        }
+        if mode != "a" && mode != "w" {
+            return Err(PyValueError::new_err(format!(
+                "invalid file mode: {mode:?} (expected 'a' or 'w')"
+            )));
+        }
+
         let py_sink = sink.bind(py);
         let sink_obj: Arc<dyn sink::Sink> = if let Ok(sink_str) = py_sink.extract::<String>() {
             match sink_str.as_str() {
-                "stdout" => Arc::new(ConsoleSink::new(
-                    Stream::Stdout,
-                    formatter,
-                    filter_chain,
-                    colorize.unwrap_or(false),
-                )),
-                "stderr" => Arc::new(ConsoleSink::new(
-                    Stream::Stderr,
-                    formatter,
-                    filter_chain,
-                    colorize.unwrap_or(false),
-                )),
+                "stdout" => {
+                    if namer.is_some() {
+                        return Err(PyValueError::new_err(
+                            "namer requires a file path sink (it customizes rotated file names)",
+                        ));
+                    }
+                    Arc::new(ConsoleSink::new(
+                        Stream::Stdout,
+                        formatter,
+                        filter_chain,
+                        colorize.unwrap_or(false),
+                    ))
+                }
+                "stderr" => {
+                    if namer.is_some() {
+                        return Err(PyValueError::new_err(
+                            "namer requires a file path sink (it customizes rotated file names)",
+                        ));
+                    }
+                    Arc::new(ConsoleSink::new(
+                        Stream::Stderr,
+                        formatter,
+                        filter_chain,
+                        colorize.unwrap_or(false),
+                    ))
+                }
                 sink_path => {
+                    // A custom rotated-file naming callable receives the
+                    // default rotated path and returns the destination.
+                    // Non-callable or missing values keep the default
+                    // naming behavior.
+                    let namer_resolver: Option<sink::RotatedPathNamer> =
+                        namer.map(|n| py_namer_to_resolver(n));
                     let (rotation_policy, rotation_callable) = if let Some(ref r) = rotation {
                         resolve_rotation_policy_py(r.bind(py))?
                     } else {
@@ -912,24 +983,31 @@ impl PyLogger {
                             }) as sink::RotationCheck
                         });
                     let append = mode == "a";
-                    Arc::new(
-                        FileSink::open(
-                            sink_path,
-                            formatter,
-                            filter_chain,
-                            append,
-                            rotation_policy,
-                            rotation_check,
-                            retention_policy,
-                            compression_codec,
-                            delay,
-                            watch,
-                        )
-                        .map_err(to_py_error)?,
+                    let mut file_sink = FileSink::open(
+                        sink_path,
+                        formatter,
+                        filter_chain,
+                        append,
+                        rotation_policy,
+                        rotation_check,
+                        retention_policy,
+                        compression_codec,
+                        delay,
+                        watch,
                     )
+                    .map_err(to_py_error)?;
+                    if let Some(namer_resolver) = namer_resolver {
+                        file_sink = file_sink.with_namer(namer_resolver);
+                    }
+                    Arc::new(file_sink)
                 }
             }
         } else {
+            if namer.is_some() {
+                return Err(PyValueError::new_err(
+                    "namer requires a file path sink (it customizes rotated file names)",
+                ));
+            }
             Arc::new(PyObjectSink {
                 sink,
                 formatter,
@@ -955,7 +1033,18 @@ impl PyLogger {
             .engine
             .lock()
             .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
-        Ok(engine.add_sink(final_sink))
+        let sink_id = engine.add_sink(final_sink);
+        drop(engine);
+        if let Ok(mut levels_map) = self.sink_levels.lock() {
+            levels_map.insert(sink_id, i32::from(min_priority));
+            let min_val = levels_map
+                .values()
+                .copied()
+                .min()
+                .map_or(i64::MAX, i64::from);
+            self.min_level_cache.store(min_val, Ordering::Relaxed);
+        }
+        Ok(sink_id)
     }
 
     #[pyo3(signature = (sink_id = None))]
@@ -966,7 +1055,30 @@ impl PyLogger {
                 .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
                 .remove_sink(sink_id)
                 .map_err(to_py_error)
-        })
+        })?;
+        if let Ok(mut levels_map) = self.sink_levels.lock() {
+            if let Some(id) = sink_id {
+                levels_map.remove(&id);
+            } else {
+                levels_map.clear();
+            }
+            let min_val = levels_map
+                .values()
+                .copied()
+                .min()
+                .map_or(i64::MAX, i64::from);
+            self.min_level_cache.store(min_val, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn min_level(&self) -> Option<i32> {
+        let val = self.min_level_cache.load(Ordering::Relaxed);
+        if val == i64::MAX {
+            None
+        } else {
+            i32::try_from(val).ok()
+        }
     }
 
     fn complete(&self, py: Python<'_>) -> PyResult<()> {
@@ -1762,7 +1874,11 @@ fn parse_rich_markup(text: &str, colorize: bool) -> String {
     color::parse_rich_markup(text, colorize)
 }
 
-#[pymodule]
+// The module is named `_logly` (matching the Python package layout), so the
+// initializer itself must be underscore-prefixed; the lint's concern about
+// calling underscore-named helpers does not apply to a PyO3 module symbol.
+#[allow(clippy::used_underscore_items)]
+#[pymodule(gil_used = false)]
 fn _logly(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLogger>()?;
     module.add_class::<PyHttpJsonSink>()?;

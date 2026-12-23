@@ -161,6 +161,7 @@ sink_id = logger.add("app.log", level="INFO", rotation="daily")
 | `rotation` | `str \| int \| Callable \| object \| None` | `None` | Rotation policy (`"daily"`, `"10 MB"`, byte count, callable, or policy object); file sinks only |
 | `retention` | `str \| int \| object \| None` | `None` | Retention policy (`"30 days"`, `7`); file sinks only |
 | `compression` | `str \| object \| None` | `None` | Compression codec (`"gzip"`, `"zip"`); file sinks only |
+| `namer` | `Callable[[str], str \| os.PathLike] \| None` | `None` | Custom rotated-file naming function; file sinks only |
 | `enqueue` | `bool` | `False` | Use queue-based async worker (drained at shutdown) |
 | `colorize` | `bool \| None` | `None` | Enable ANSI color output (`None` auto-detects) |
 | `backtrace` | `bool` | `True` | Accepted for compatibility; use per-message `opt(backtrace=...)` |

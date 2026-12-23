@@ -17,7 +17,7 @@
 <a href="https://github.com/muhammad-fiaz/logly/actions/workflows/docs_publish.yml"><img src="https://github.com/muhammad-fiaz/logly/actions/workflows/docs_publish.yml/badge.svg" alt="Docs Deploy"></a>
 <img src="https://img.shields.io/badge/platforms-linux%20%7C%20windows%20%7C%20macos-blue" alt="Supported Platforms">
 <a href="https://github.com/muhammad-fiaz/logly/releases/latest"><img src="https://img.shields.io/github/v/release/muhammad-fiaz/logly?label=Latest%20Release&style=flat-square" alt="Latest Release"></a>
-<a href="https://github.com/sponsors/muhammad-fiaz"><img src="https://img.shields.io/badge/Sponsor-&#x1F496;-pink?style=social&logo=github" alt="GitHub Sponsors"></a>
+<a href="https://github.com/sponsors/muhammad-fiaz"><img src="https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-181717?logo=github" alt="GitHub Sponsors"></a>
 
 <p><em>A Rust-powered, high-performance logging library for Python.</em></p>
 
@@ -41,18 +41,18 @@ A Rust-powered, high-performance logging library for Python with structured sink
 <summary><strong>Table of Contents</strong> (click to expand)</summary>
 
 - [Installation](#installation)
-  - [pip](#pip)
-  - [uv](#uv)
-  - [From Source](#from-source)
+ - [pip](#pip)
+ - [uv](#uv)
+ - [From Source](#from-source)
 - [Quick Start](#quick-start)
 - [Custom Levels](#custom-levels)
 - [Usage Examples](#usage-examples)
-  - [File Logging](#file-logging)
-  - [Context Binding](#context-binding)
-  - [Exception Catching](#exception-catching)
-  - [Multiple Sinks](#multiple-sinks)
-  - [Independent Loggers](#independent-loggers)
-  - [Lazy Evaluation](#lazy-evaluation)
+ - [File Logging](#file-logging)
+ - [Context Binding](#context-binding)
+ - [Exception Catching](#exception-catching)
+ - [Multiple Sinks](#multiple-sinks)
+ - [Independent Loggers](#independent-loggers)
+ - [Lazy Evaluation](#lazy-evaluation)
 - [Log Levels](#log-levels)
 - [Features](#features)
 - [Architecture](#architecture)
@@ -288,9 +288,9 @@ logger.log("SECURITY", "Authentication failed")
 
 # Use icon in format strings
 sink_id = logger.add(
-    lambda msg: print(msg, end=""),
-    format="{level_icon} {level} | {message}",
-    level="TRACE",
+ lambda msg: print(msg, end=""),
+ format="{level_icon} {level} | {message}",
+ level="TRACE",
 )
 logger.log("HTTP", "GET /api/users")
 logger.remove(sink_id)
@@ -305,11 +305,11 @@ logger.remove(sink_id)
 from logly import logger
 
 logger.add(
-    "logs/app.log",
-    level="INFO",
-    rotation="daily",
-    retention="30 days",
-    compression="gzip",
+ "logs/app.log",
+ level="INFO",
+ rotation="daily",
+ retention="30 days",
+ compression="gzip",
 )
 
 logger.info("Application started")
@@ -332,11 +332,11 @@ user_logger.info("User logged in")
 from logly import logger
 
 with logger.catch():
-    risky_operation()
+ risky_operation()
 
 # With options
 with logger.catch(exclude=ValueError, onerror=lambda e: print(f"Failed: {e}")):
-    dangerous_call()
+ dangerous_call()
 ```
 
 ### Multiple Sinks
@@ -383,28 +383,24 @@ logger.opt(lazy=True).debug("Result: {}", lambda: expensive_computation())
 import asyncio
 from logly import logger
 
-
 # Async function sink
 async def cloud_sink(message: str) -> None:
-    await send_to_cloud(message)
-
+ await send_to_cloud(message)
 
 # Async class-based sink
 class AsyncDBSink:
-    def __init__(self, db_url: str):
-        self.db_url = db_url
+ def __init__(self, db_url: str):
+ self.db_url = db_url
 
-    async def __call__(self, message: str) -> None:
-        await insert_into_db(self.db_url, message)
-
+ async def __call__(self, message: str) -> None:
+ await insert_into_db(self.db_url, message)
 
 async def main():
-    logger.add(cloud_sink, level="WARNING")
-    logger.add(AsyncDBSink("postgresql://localhost/logs"), level="ERROR")
-    logger.warning("Sent to cloud")
-    logger.error("Sent to both cloud and database")
-    logger.complete()
-
+ logger.add(cloud_sink, level="WARNING")
+ logger.add(AsyncDBSink("postgresql://localhost/logs"), level="ERROR")
+ logger.warning("Sent to cloud")
+ logger.error("Sent to both cloud and database")
+ logger.complete()
 
 asyncio.run(main())
 ```
@@ -433,10 +429,10 @@ text = parse_rich_markup("<bold>hello</bold>", colorize=True)
 from logly import BatchHttpJsonSink, logger
 
 sink = BatchHttpJsonSink(
-    url="https://logs.example.com/ingest",
-    batch_size=100,
-    flush_interval=5,
-    headers={"Authorization": "Bearer token"},
+ url="https://logs.example.com/ingest",
+ batch_size=100,
+ flush_interval=5,
+ headers={"Authorization": "Bearer token"},
 )
 
 logger.add(sink, level="INFO")
@@ -534,7 +530,6 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 Logly’s API is inspired by [Loguru](https://github.com/Delgan/loguru), while Logly itself is an independent, from-scratch implementation written in Rust with a Python-native API. It is developed independently and does not use or derive from Loguru’s implementation.
 
-
 ---
 
 ## License
@@ -549,3 +544,7 @@ This project is licensed under the [MIT License](LICENSE).
 - **PyPI**: https://pypi.org/project/logly/
 - **Repository**: https://github.com/muhammad-fiaz/logly
 - **Issues**: https://github.com/muhammad-fiaz/logly/issues
+
+## Support
+
+If this project helps you, support its development through [GitHub Sponsors](https://github.com/sponsors/muhammad-fiaz).

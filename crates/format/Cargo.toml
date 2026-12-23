@@ -9,6 +9,8 @@ repository.workspace = true
 [dependencies]
 chrono.workspace = true
 error.workspace = true
-levels.workspace = true
 record.workspace = true
 source.workspace = true
+
+[dev-dependencies]
+levels.workspace = true
