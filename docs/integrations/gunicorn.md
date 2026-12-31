@@ -71,3 +71,14 @@ workers = 4
 # bind = "0.0.0.0:8000"
 # workers = 4
 ```
+
+## Parameters (`LoglyWorker`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `*args` | `Any` | `()` |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Instantiating `LoglyWorker` without Gunicorn installed raises `ImportError` naming `logly[gunicorn]`. Repeated `setup_gunicorn_logging()` calls do not add duplicate stderr sinks.

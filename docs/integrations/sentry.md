@@ -77,3 +77,7 @@ logger.info("User logged in")  # Not sent to Sentry
 logger.warning("Rate limit hit")  # Sent to Sentry
 logger.error("Payment failed")  # Sent to Sentry
 ```
+
+## Behavior on Failure
+
+Missing `sentry-sdk` raises `ImportError` naming `logly[sentry]`. Capture and flush failures are reported to stderr without crashing the application. `logger.remove()` flushes pending events.

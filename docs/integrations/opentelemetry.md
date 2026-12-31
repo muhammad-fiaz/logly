@@ -66,3 +66,15 @@ logger.add(
 logger.info("Request processed", user_id=123)
 logger.error("Database connection failed")
 ```
+
+## Parameters (`OTelLogSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `service_name` | `str` | `'logly'` |
+| `endpoint` | `str` | `'http://localhost:4318'` |
+| `protocol` | `str` | `'http'` |
+
+## Behavior on Failure
+
+Missing `opentelemetry-api` or `opentelemetry-sdk` raises `ImportError` naming `logly[opentelemetry]`. If an OTLP exporter package is not installed, `OTelLogSink` continues without attaching one. Emit, flush, and shutdown failures are reported to stderr. `logger.remove()` flushes and shuts down the provider.

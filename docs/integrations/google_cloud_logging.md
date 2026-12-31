@@ -65,3 +65,16 @@ logger.add(
 logger.info("Application started")
 logger.error("Request failed", status_code=500)
 ```
+
+## Parameters (`GoogleCloudLoggingSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `project_id` | `str` | `''` |
+| `log_name` | `str` | `'logly'` |
+| `resource` | `Any` | `None` |
+| `credentials` | `Any` | `None` |
+
+## Behavior on Failure
+
+Missing `google-cloud-logging` raises `ImportError` naming `logly[gcloud]`. Logging and close failures are reported to stderr without crashing the caller. `logger.remove()` closes the client.

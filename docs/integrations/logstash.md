@@ -64,3 +64,7 @@ logger.info("Application started")
 logger.warning("High memory usage")
 logger.error("Request failed")
 ```
+
+## Behavior on Failure
+
+Unsupported protocol raises `ValueError`. Socket errors are reported to stderr and close the socket so the next call reconnects. `logger.remove()` closes the socket.

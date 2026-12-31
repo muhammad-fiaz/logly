@@ -84,3 +84,7 @@ logger.add(
 logger.info("User registered", user_id=456)
 logger.error("Checkout failed", cart_id="cart-789")
 ```
+
+## Behavior on Failure
+
+When `elasticsearch` is not installed, `ElasticsearchSink` falls back to HTTP using `urllib.request`. Connection, timeout, and indexing failures are reported to stderr with endpoint credentials and passwords redacted. `logger.remove()` closes the client.

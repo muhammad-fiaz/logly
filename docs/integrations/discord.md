@@ -65,3 +65,7 @@ logger.add(handler, level="ERROR")
 
 logger.critical("Service is down", service="api-gateway")
 ```
+
+## Behavior on Failure
+
+An empty `webhook_url` is a no-op. Messages longer than 2,000 characters are truncated. Network and HTTP failures are written to stderr with only the exception type (no webhook token).

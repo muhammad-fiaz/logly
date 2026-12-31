@@ -87,3 +87,15 @@ def send_email(recipient, subject, body):
     logger.info("Sending email to %s", recipient)
     # ... send email
 ```
+
+## Parameters (`setup_celery_logging`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `level` | `str` | `'INFO'` |
+| `format` | `str` | `'{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function}:{line} - {message}'` |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Logging failures inside `InterceptHandler` are handled via `handleError` without interrupting Celery task execution.

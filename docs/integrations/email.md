@@ -69,3 +69,7 @@ logger.add(handler, level="CRITICAL")
 
 logger.critical("Payment processing is DOWN", service="payments")
 ```
+
+## Behavior on Failure
+
+Empty `from_addr` or `to_addrs` is a no-op. CR/LF characters are stripped from headers. SMTP failures are written to stderr with `password` redacted.

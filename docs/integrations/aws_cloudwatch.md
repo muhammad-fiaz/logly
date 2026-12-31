@@ -89,3 +89,7 @@ logger.info("Lambda invoked")
 logger.warning("Rate limit approaching")
 logger.error("External API timeout")
 ```
+
+## Behavior on Failure
+
+Missing `boto3` raises `ImportError` naming `logly[aws]`. Stream setup and `put_log_events` failures are written to stderr without crashing the caller; events are sorted chronologically and split at 10,000 events / 1 MB. `logger.remove()` flushes pending events and closes the client.

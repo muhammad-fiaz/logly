@@ -74,3 +74,14 @@ precedence). Events are recorded with `newrelic.agent.record_log_event`.
 logger.info("Deployment completed", version="2.1.0")
 logger.error("Database timeout", query="SELECT * FROM users")
 ```
+
+## Parameters (`NewRelicSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `license_key` | `str \| None` | `None` |
+| `app_name` | `str \| None` | `None` |
+
+## Behavior on Failure
+
+Missing `newrelic` raises `ImportError` naming `logly[newrelic]`. Errors from `record_log_event` are reported to stderr with `license_key` redacted.

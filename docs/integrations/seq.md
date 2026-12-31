@@ -53,3 +53,16 @@ logger.add(
 logger.info("Order placed", order_id="ord-456", total=99.99)
 logger.warning("Stock low", product_widget=3)
 ```
+
+## Parameters (`SeqSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `server_url` | `str` | `''` |
+| `api_key` | `str \| None` | `None` |
+| `event_template` | `dict[str, Any] \| None` | `None` |
+| `timeout` | `float` | `5.0` |
+
+## Behavior on Failure
+
+An empty `server_url` raises `ValueError`. Network and HTTP errors are written to stderr with `api_key` and URL secrets redacted. Literal braces are preserved via `@m`.

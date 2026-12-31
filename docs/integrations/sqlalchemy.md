@@ -83,3 +83,15 @@ with Session(engine) as session:
     session.add(user)
     session.commit()
 ```
+
+## Parameters (`setup_sqlalchemy_logging`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `level` | `str` | `'WARNING'` |
+| `echo` | `bool` | `False` |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Repeated `setup_sqlalchemy_logging()` calls do not add duplicate stderr sinks. Failures inside `patch_engine()` are reported to stderr via `report_error` instead of being silently ignored.

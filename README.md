@@ -118,7 +118,7 @@ uv add logly
 > Install with optional extras for integrations: `pip install "logly[rich,fastapi]"`
 
 <details>
-<summary>All Optional Extras (42 integrations)</summary>
+<summary>All Optional Extras (40 integrations)</summary>
 
 ```bash
 # Core
@@ -164,10 +164,8 @@ pip install "logly[rabbitmq]"                # RabbitMQ queues
 # Log Aggregation (all built-in, no extra needed)
 # logstash, graylog, loki use only Python stdlib
 
-# Notifications
-pip install "logly[discord]"                 # Discord webhooks (urllib by default, aiohttp optional)
-pip install "logly[slack]"                   # Slack webhooks (urllib by default, slack-sdk optional)
-# Built-in (no extra needed): email, http
+# Notifications (all built-in, no extra needed)
+# discord, slack, email, http use only Python stdlib
 
 # Utilities
 pip install "logly[compression]"             # Zstandard compression
@@ -176,7 +174,7 @@ pip install "logly[compression]"             # Zstandard compression
 pip install "logly[all]"                     # all of the above
 ```
 
-> Several integrations (`datadog`, `seq`, `logstash`, `graylog`, `loki`, `email`, `http`, `telemetry`, `stdlib`, `propagate`) use only Python stdlib and require no extra dependencies. `discord`/`slack` work with stdlib `urllib` by default; their extras (`aiohttp`, `slack-sdk`) are optional.
+> Several integrations (`datadog`, `seq`, `logstash`, `graylog`, `loki`, `discord`, `slack`, `email`, `http`, `telemetry`, `stdlib`, `propagate`) use only Python stdlib and require no extra dependencies.
 
 > The `kafka` extra requires `librdkafka` to be installed on your system. See [Kafka integration docs](https://muhammad-fiaz.github.io/logly/integrations/kafka/) for details.
 
@@ -229,10 +227,8 @@ uv add "logly[rabbitmq]"
 # Log Aggregation (all built-in, no extra needed)
 # logstash, graylog, loki use only Python stdlib
 
-# Notifications
-uv add "logly[discord]"
-uv add "logly[slack]"
-# Built-in (no extra needed): email, http
+# Notifications (all built-in, no extra needed)
+# discord, slack, email, http use only Python stdlib
 
 # Utilities
 uv add "logly[compression]"

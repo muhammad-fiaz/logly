@@ -54,3 +54,7 @@ logging.info("Application started")
 logging.warning("Something seems off")
 logging.error("Something went wrong")
 ```
+
+## Behavior on Failure
+
+Reentrant calls while an integration sink executes network or database I/O are suppressed to prevent recursion. Handler errors are reported through `handleError()`.

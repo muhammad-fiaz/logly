@@ -23,14 +23,6 @@ pip install logly
 
 :::
 
-::: warning Missing Dependency
-If `slack-sdk` is not installed, you'll see:
-
-```
-ModuleNotFoundError: No module named 'slack_sdk'
-```
-:::
-
 ## Usage
 
 ```python
@@ -77,3 +69,7 @@ logger.add(handler, level="WARNING")
 logger.warning("High memory usage detected", usage="87%")
 logger.error("Database connection pool exhausted")
 ```
+
+## Behavior on Failure
+
+An empty `webhook_url` is a no-op. Network and HTTP errors are written to stderr with only the exception type (no webhook URL).

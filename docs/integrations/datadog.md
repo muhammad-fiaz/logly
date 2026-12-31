@@ -57,3 +57,19 @@ logger.add(
 logger.info("User signed up", user_id="u-123")
 logger.warning("High memory usage", usage_pct=92)
 ```
+
+## Parameters (`DatadogSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `api_key` | `str` | `''` |
+| `host` | `str \| None` | `None` |
+| `source` | `str \| None` | `None` |
+| `service` | `str \| None` | `None` |
+| `tags` | `list[str] \| None` | `None` |
+| `site` | `str` | `'datadoghq.com'` |
+| `timeout` | `float` | `5.0` |
+
+## Behavior on Failure
+
+An empty `api_key` or invalid `site` domain raises `ValueError`. Network and HTTP failures are written to stderr with `api_key` redacted so the application does not crash.

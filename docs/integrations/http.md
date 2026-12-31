@@ -62,3 +62,7 @@ logger.add(handler, level="WARNING")
 logger.warning("Request latency high", latency_ms=1200)
 logger.error("External API timeout", api="payment-gateway")
 ```
+
+## Behavior on Failure
+
+Network and HTTP failures are written to stderr with query secrets and URL credentials redacted; `GET` requests omit any request body.

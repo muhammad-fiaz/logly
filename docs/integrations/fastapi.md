@@ -81,3 +81,7 @@ async def read_item(item_id: int):
     logger.debug("Fetching item {}", item_id)
     return {"item_id": item_id}
 ```
+
+## Behavior on Failure
+
+Missing `starlette` raises `ImportError` naming `logly[fastapi]`. Unhandled application exceptions are logged with traceback context and re-raised.

@@ -63,3 +63,14 @@ logger.warning("Warning message")
 logger.error("Error message")
 logger.critical("Critical message")
 ```
+
+## Parameters (`LoglyRichSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `file` | `Any` | `None` |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Missing `rich` raises `ImportError` naming `logly[rich]`. ANSI conversion errors fall back to plain text printing, and `flush()` safely skips files without a `flush()` method.

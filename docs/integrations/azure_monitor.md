@@ -64,3 +64,14 @@ logger.add(
 logger.info("Request processed")
 logger.error("Downstream service unavailable", service="payments")
 ```
+
+## Parameters (`AzureMonitorSink`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `connection_string` | `str \| None` | `None` |
+| `instrumentation_key` | `str \| None` | `None` |
+
+## Behavior on Failure
+
+Missing `opentelemetry-api` or `azure-monitor-opentelemetry` raises `ImportError` naming `logly[azure]`. Emit, flush, and shutdown failures are reported to stderr without crashing the application. `logger.remove()` flushes and shuts down the provider.

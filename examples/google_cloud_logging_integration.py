@@ -1,7 +1,7 @@
 """Google Cloud Logging integration example.
 
 Sends log entries to Google Cloud Logging (formerly Stackdriver).
-Requires: google-cloud-logging (pip install logly[google-cloud-logging])
+Requires: google-cloud-logging (pip install logly[gcloud])
 """
 
 from logly import logger

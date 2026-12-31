@@ -92,3 +92,7 @@ logger.add(handler, level="WARNING")
 logger.warning("Queue depth high", queue="orders", depth=5000)
 logger.error("Consumer lag detected", consumer="worker-3")
 ```
+
+## Behavior on Failure
+
+Missing `pika` raises `ImportError` naming `logly[rabbitmq]`. Publish errors are reported to stderr (exception type only, no AMQP credentials) and close the channel and connection before reconnecting on the next write. `logger.remove()` closes the connection.

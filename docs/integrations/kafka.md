@@ -86,3 +86,7 @@ logger.add(handler, level="INFO")
 logger.info("Processing request", request_id="req-123")
 logger.error("Handler failed", error="timeout")
 ```
+
+## Behavior on Failure
+
+Missing `confluent-kafka` raises `ImportError` naming `logly[kafka]`. Delivery, produce, and flush errors are reported to stderr via `_on_delivery` and `report_error`. `logger.remove()` flushes using the configured `timeout`.

@@ -77,3 +77,15 @@ if __name__ == "__main__":
     setup_uvicorn_logging(level="INFO")
     uvicorn.run("app:app", host="0.0.0.0", port=8000)
 ```
+
+## Parameters (`setup_uvicorn_logging`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `level` | `str` | `'INFO'` |
+| `format` | `str` | `'{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function}:{line} - {message}'` |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Repeated `setup_uvicorn_logging()` calls do not add duplicate stderr sinks. Handler emit errors delegate to `handleError()` while preserving `exc_info`.
