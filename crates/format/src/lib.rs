@@ -160,31 +160,27 @@ fn parse_format_spec(spec: &str) -> (char, usize, char) {
 
     let mut fill_char = ' ';
     let mut align = '<';
-    let rest;
+    let mut chars = spec.chars();
+    let first = chars.next().unwrap_or(' ');
+    let second = chars.next();
 
-    // Check for fill + align pattern: [fill][align][width]
-    let first = spec.as_bytes()[0];
-    let second_opt = spec.as_bytes().get(1).copied();
-
-    match (first, second_opt) {
-        // fill_char + align: e.g. "*^" or " >"
-        (_, Some(align_byte @ (b'<' | b'>' | b'^')))
-            if first != b'<' && first != b'>' && first != b'^' && !first.is_ascii_digit() =>
+    let rest = match (first, second) {
+        // fill_char + align: e.g. "*^", "·<", or " >"
+        (f, Some(a @ ('<' | '>' | '^')))
+            if f != '<' && f != '>' && f != '^' && !f.is_ascii_digit() =>
         {
-            fill_char = first as char;
-            align = align_byte as char;
-            rest = &spec[2..];
+            fill_char = f;
+            align = a;
+            chars.as_str()
         }
         // align + width: e.g. "<8", ">10"
-        (b'<' | b'>' | b'^', _) => {
-            align = first as char;
-            rest = &spec[1..];
+        ('<' | '>' | '^', _) => {
+            align = first;
+            &spec[first.len_utf8()..]
         }
         // width only: e.g. "8"
-        _ => {
-            rest = spec;
-        }
-    }
+        _ => spec,
+    };
 
     let width = rest.parse().unwrap_or(0);
     (align, width, fill_char)
@@ -202,7 +198,7 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
     if width == 0 {
         return value.to_owned();
     }
-    let len = value.len();
+    let len = value.chars().count();
     if len >= width {
         return value.to_owned();
     }
@@ -262,6 +258,11 @@ fn resolve_token<'a>(
         "module" => Some(record.module.as_deref().unwrap_or("").to_owned()),
         "thread" => Some(record.thread_name.as_deref().unwrap_or("").to_owned()),
         "process" => Some(record.process_id.to_string()),
+        "elapsed" => Some(
+            record
+                .elapsed_secs
+                .map_or_else(String::new, |secs| format!("{secs:.3}s")),
+        ),
         "exception" => Some(record.exception.clone().unwrap_or_default()),
         "file_line" | "file_line_col" => {
             let file = record.file.as_deref()?;
@@ -389,9 +390,11 @@ fn format_template_inner(
             let mut token = String::new();
             let mut spec = String::new();
             let mut in_spec = false;
+            let mut closed = false;
 
             for c in chars.by_ref() {
                 if c == '}' {
+                    closed = true;
                     break;
                 } else if c == ':' && !in_spec {
                     in_spec = true;
@@ -400,6 +403,16 @@ fn format_template_inner(
                 } else {
                     token.push(c);
                 }
+            }
+
+            if !closed {
+                result.push('{');
+                result.push_str(&token);
+                if in_spec {
+                    result.push(':');
+                    result.push_str(&spec);
+                }
+                continue;
             }
 
             // Resolve token value
@@ -419,8 +432,8 @@ fn format_template_inner(
                 value = color::parse_log_markup_preserving_unknown(&record.level, &value, colorize);
             }
 
-            // Apply format spec
-            if spec.is_empty() {
+            // Apply format spec (for `{time:...}`, the spec is the datetime format).
+            if spec.is_empty() || token == "time" {
                 result.push_str(&value);
             } else {
                 result.push_str(&apply_format_spec(&value, &spec));
@@ -635,7 +648,14 @@ pub fn format_timestamp(record: &LogRecord, format: &str) -> String {
         .unwrap_or_default()
         .into();
     let strftime_fmt = convert_time_tokens(format);
-    dt.format(&strftime_fmt).to_string()
+    let mut rendered = String::new();
+    if std::fmt::Write::write_fmt(&mut rendered, format_args!("{}", dt.format(&strftime_fmt)))
+        .is_ok()
+    {
+        rendered
+    } else {
+        format.to_owned()
+    }
 }
 
 /// Minimal JSON formatter for structured sinks.
@@ -1489,5 +1509,35 @@ mod tests {
         assert_ne!(ts, "");
         // Should contain a dot before milliseconds
         assert!(ts.contains('.'));
+    }
+
+    #[test]
+    fn format_timestamp_invalid_strftime_does_not_panic() {
+        let record = info_record("test");
+        assert_eq!(format_timestamp(&record, "%Q"), "%Q");
+        assert_eq!(format_timestamp(&record, "%"), "%");
+    }
+
+    #[test]
+    fn format_spec_unicode_width_and_fill() {
+        assert_eq!(apply_format_spec("é", "·<5"), "é····");
+        assert_eq!(apply_format_spec("é", "<5"), "é    ");
+        assert_eq!(apply_format_spec("é", ">5"), "    é");
+        assert_eq!(apply_format_spec("é", "^5"), "  é  ");
+    }
+
+    #[test]
+    fn template_unclosed_brace_preserved_literally() {
+        let fmt = TemplateFormatter::new("{level}|{unclosed");
+        let record = info_record("msg");
+        assert_eq!(fmt.format(&record).unwrap(), "INFO|{unclosed");
+    }
+
+    #[test]
+    fn template_elapsed_token_resolved() {
+        let mut record = info_record("msg");
+        record.elapsed_secs = Some(1.25);
+        let fmt = TemplateFormatter::new("{elapsed}");
+        assert_eq!(fmt.format(&record).unwrap(), "1.250s");
     }
 }
