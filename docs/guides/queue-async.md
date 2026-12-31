@@ -202,7 +202,7 @@ def worker(worker_id: int):
             logger.info("Processing item {}", i)
         logger.info("Worker finished")
 
-threads = [threading.Thread(target=worker, args=(i, for i in range(4))]
+threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
 for t in threads:
     t.start()
 for t in threads:
