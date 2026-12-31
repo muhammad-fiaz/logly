@@ -64,7 +64,7 @@ def typer_echo(
     Args:
         message: Message to log.
         file: Ignored - kept for ``typer.echo`` compatibility.
-        nl: Whether to append a newline (used for level selection).
+        nl: Ignored - kept for ``typer.echo`` compatibility.
         err: Whether this is an error message.
         color: Ignored - kept for ``typer.echo`` compatibility.
         **kwargs: Additional keyword arguments (ignored).

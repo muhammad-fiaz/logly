@@ -109,11 +109,15 @@ def logly_processor(
     import structlog  # pragma: no cover
 
     def _logly_sink(
-        logger_name: str | None,
+        event_logger_name: str | None,
         event_method: str,
         event_dict: dict[str, Any],
     ) -> str:
-        return _forward_to_logly(logger_name, event_method, event_dict)
+        return _forward_to_logly(
+            event_logger_name if event_logger_name is not None else logger_name,
+            event_method,
+            event_dict,
+        )
 
     processors: list[Any] = [
         structlog.contextvars.merge_contextvars,

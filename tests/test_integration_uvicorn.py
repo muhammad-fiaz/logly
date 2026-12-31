@@ -125,4 +125,4 @@ class TestUvicornHandler:
         record = logging.LogRecord("test", logging.ERROR, "", 0, "err", (), exc_info)
         with patch("logly.integrations.uvicorn.logger") as mock_logger:
             handler.emit(record)
-            mock_logger.opt.assert_called_once_with(depth=1)
+            mock_logger.opt.assert_called_once_with(depth=1, exception=exc_info[1])

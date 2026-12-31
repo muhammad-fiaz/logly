@@ -35,8 +35,6 @@ class TestFastAPIMiddlewareInit:
 class TestFastAPIMiddlewareCall:
     def test_call_lifespan_passthrough(self) -> None:
         mock_base = MagicMock()
-        inner = AsyncMock()
-        mock_base.BaseHTTPMiddleware.return_value = inner
         with patch.dict(sys.modules, {"starlette.middleware.base": mock_base}):
             app = AsyncMock()
             middleware = LoglyMiddleware(app, level="INFO")
@@ -44,12 +42,10 @@ class TestFastAPIMiddlewareCall:
             receive = AsyncMock()
             send = AsyncMock()
             asyncio.run(middleware(scope, receive, send))
-            inner.assert_called_once_with(scope, receive, send)
+            app.assert_awaited_once_with(scope, receive, send)
 
     def test_call_http_logs(self) -> None:
         mock_base = MagicMock()
-        inner = AsyncMock()
-        mock_base.BaseHTTPMiddleware.return_value = inner
         with patch.dict(sys.modules, {"starlette.middleware.base": mock_base}):
             app = AsyncMock()
             middleware = LoglyMiddleware(app, level="INFO")
@@ -57,4 +53,6 @@ class TestFastAPIMiddlewareCall:
             receive = AsyncMock()
             send = AsyncMock()
             asyncio.run(middleware(scope, receive, send))
-            inner.assert_called_once_with(scope, receive, send)
+            app.assert_awaited_once()
+            assert app.await_args is not None
+            assert app.await_args.args[:2] == (scope, receive)

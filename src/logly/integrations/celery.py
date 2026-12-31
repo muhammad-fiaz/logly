@@ -56,10 +56,7 @@ def setup_celery_logging(
     Args:
         level: Minimum log level for Celery logs (default ``"INFO"``).
         format: Log format string (unused, kept for API compatibility).
-        **kwargs: Additional arguments passed to ``logger.add()``.
-
-    Raises:
-        ImportError: If ``celery`` is not installed.
+        **kwargs: Additional arguments (unused, kept for API compatibility).
     """
     _ = (format, kwargs)
     # Attach Logly to Celery's root logger
@@ -92,9 +89,6 @@ def patch_task_logger(task_logger: Any, level: str = "INFO") -> None:
     Args:
         task_logger: Celery task logger instance.
         level: Minimum log level (default ``"INFO"``).
-
-    Raises:
-        ImportError: If ``celery`` is not installed.
     """
     if hasattr(task_logger, "handlers"):
         task_logger.handlers = [InterceptHandler()]

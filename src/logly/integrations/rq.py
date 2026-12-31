@@ -73,8 +73,10 @@ class RQHandler(logging.Handler):
 
         try:
             logger.opt(exception=exc).log(level, record.getMessage())
-        except Exception:
-            pass
+        except Exception as err:
+            from logly.integrations._utils import report_error  # noqa: PLC0415
+
+            report_error("RQHandler", err)
 
     def handleError(self, record: logging.LogRecord | None) -> None:
         """Prevent logging errors from causing recursive failures."""

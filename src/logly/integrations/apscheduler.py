@@ -50,13 +50,11 @@ class APSchedulerHandler(logging.Handler):
         handler = APSchedulerHandler()
         logging.getLogger("apscheduler").addHandler(handler)
 
-    Or configure it on the scheduler directly::
+    Or use the helper to configure the ``apscheduler`` logger directly::
 
-        from apscheduler.schedulers.background import BackgroundScheduler
-        from logly.integrations.apscheduler import APSchedulerHandler
+        from logly.integrations.apscheduler import setup_apscheduler_logging
 
-        scheduler = BackgroundScheduler()
-        scheduler.add_listener(APSchedulerHandler())
+        setup_apscheduler_logging(level="INFO")
 
     No extra dependencies required beyond APScheduler itself.
     """
@@ -80,8 +78,10 @@ class APSchedulerHandler(logging.Handler):
 
         try:
             logger.opt(exception=exc).log(level, record.getMessage())
-        except Exception:
-            pass
+        except Exception as err:
+            from logly.integrations._utils import report_error  # noqa: PLC0415
+
+            report_error("APSchedulerHandler", err)
 
     def handleError(self, record: logging.LogRecord | None) -> None:
         """Prevent logging errors from causing recursive failures."""

@@ -122,12 +122,20 @@ class LoglyMiddleware:
         ]
     """
 
+    sync_capable = True
+    async_capable = True
+
     def __init__(self, get_response: Any = None) -> None:
+        import inspect
+
         if not _has_django:  # pragma: no cover
             raise ImportError(_IMPORT_MSG)  # pragma: no cover
         self.get_response = get_response
+        self._is_async = inspect.iscoroutinefunction(get_response)
 
     def __call__(self, request: Any) -> Any:
+        if self._is_async:
+            return self._acall(request)
         request_id = str(uuid.uuid4())
         client_ip = self._get_client_ip(request)
 
@@ -140,6 +148,39 @@ class LoglyMiddleware:
             start = time.perf_counter()
             try:
                 response = self.get_response(request)
+                elapsed_ms = (time.perf_counter() - start) * 1000
+                status = getattr(response, "status_code", 0)
+                logger.info(
+                    "{} {} {} {:.1f}ms",
+                    getattr(request, "method", "?"),
+                    getattr(request, "path", "/"),
+                    status,
+                    elapsed_ms,
+                )
+                return response
+            except Exception:
+                elapsed_ms = (time.perf_counter() - start) * 1000
+                logger.exception(
+                    "{} {} FAILED {:.1f}ms",
+                    getattr(request, "method", "?"),
+                    getattr(request, "path", "/"),
+                    elapsed_ms,
+                )
+                raise
+
+    async def _acall(self, request: Any) -> Any:
+        request_id = str(uuid.uuid4())
+        client_ip = self._get_client_ip(request)
+
+        with logger.contextualize(
+            request_id=request_id,
+            method=getattr(request, "method", "UNKNOWN"),
+            path=getattr(request, "path", "/"),
+            client_ip=client_ip,
+        ):
+            start = time.perf_counter()
+            try:
+                response = await self.get_response(request)
                 elapsed_ms = (time.perf_counter() - start) * 1000
                 status = getattr(response, "status_code", 0)
                 logger.info(

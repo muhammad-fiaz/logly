@@ -49,6 +49,20 @@ def strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text)
 
 
+_configured_stderr_sinks: dict[str, tuple[object, int | None]] = {}
+
+
+def ensure_stderr_sink(key: str, target_logger: Any, **add_kwargs: Any) -> None:
+    """Attach a stderr sink once per *key* unless removed or logger changed."""
+    prev = _configured_stderr_sinks.get(key)
+    if prev is not None and prev[0] is target_logger:
+        configs = getattr(target_logger, "_sink_configs", None)
+        if not isinstance(configs, dict) or prev[1] in configs:
+            return
+    sink_id = target_logger.add("stderr", **add_kwargs)
+    _configured_stderr_sinks[key] = (target_logger, sink_id if isinstance(sink_id, int) else None)
+
+
 def report_error(source: str, exc: BaseException) -> None:
     """Write an integration failure to stderr without crashing the caller."""
     if sys.stderr is None:

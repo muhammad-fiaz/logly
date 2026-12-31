@@ -119,6 +119,12 @@ def init_app(app: Any, **kwargs: Any) -> None:
     from flask import g as _g  # pragma: no cover
     from flask import request as _request  # pragma: no cover
 
+    extensions = getattr(app, "extensions", None)
+    if isinstance(extensions, dict):
+        if extensions.get("logly"):
+            return
+        extensions["logly"] = True
+
     @app.before_request
     def _logly_before_request() -> None:
         _g.logly_request_id = str(uuid.uuid4())
@@ -133,14 +139,16 @@ def init_app(app: Any, **kwargs: Any) -> None:
 
     @app.after_request
     def _logly_after_request(response: Any) -> Any:
-        elapsed_ms = (time.perf_counter() - _g.logly_start) * 1000
-        logger.info(
-            "{} {} {} {:.1f}ms",
-            _request.method,
-            _request.path,
-            response.status_code,
-            elapsed_ms,
-        )
+        start = getattr(_g, "logly_start", None)
+        if start is not None:
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            logger.info(
+                "{} {} {} {:.1f}ms",
+                _request.method,
+                _request.path,
+                response.status_code,
+                elapsed_ms,
+            )
         return response
 
     @app.teardown_request

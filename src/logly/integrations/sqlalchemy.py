@@ -100,10 +100,9 @@ def setup_sqlalchemy_logging(
         echo: If True, enable SQL echo on engine creation (unused, kept for
             API compatibility).
         **kwargs: Additional arguments passed to ``logger.add()``.
-
-    Raises:
-        ImportError: If ``sqlalchemy`` is not installed.
     """
+    from logly.integrations._utils import ensure_stderr_sink  # noqa: PLC0415
+
     _ = echo
     for name in ("sqlalchemy", "sqlalchemy.engine", "sqlalchemy.dialects"):
         log = logging.getLogger(name)
@@ -111,7 +110,7 @@ def setup_sqlalchemy_logging(
         log.setLevel(getattr(logging, level.upper(), logging.WARNING))
         log.propagate = False
 
-    logger.add("stderr", level=level, **kwargs)
+    ensure_stderr_sink("sqlalchemy", logger, level=level, **kwargs)
 
 
 def patch_engine(engine: Any, level: str = "INFO") -> None:
@@ -131,10 +130,9 @@ def patch_engine(engine: Any, level: str = "INFO") -> None:
     Args:
         engine: SQLAlchemy engine instance.
         level: Log level for SQL queries (default ``"INFO"``).
-
-    Raises:
-        ImportError: If ``sqlalchemy`` is not installed.
     """
+    from logly.integrations._utils import report_error  # noqa: PLC0415
+
     try:
         import logging as _logging
 
@@ -143,5 +141,5 @@ def patch_engine(engine: Any, level: str = "INFO") -> None:
         engine_logger.handlers = [_SQLAlchemyHandler()]
         engine_logger.propagate = False
         engine.echo = True
-    except Exception:
-        pass
+    except Exception as exc:
+        report_error("sqlalchemy.patch_engine", exc)
