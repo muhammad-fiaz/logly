@@ -557,6 +557,11 @@ class Logger:
                 threading.Thread | None,
             ]
         ] = []
+        self._async_sinks: dict[
+            int,
+            tuple[asyncio.AbstractEventLoop, bool, bool, threading.Thread | None],
+        ] = {}
+        self._async_lock = threading.Lock()
         self._sink_configs: dict[int, tuple[object, dict[str, Any]]] = sink_configs or {}
 
     def add(
@@ -742,6 +747,9 @@ class Logger:
             sink = _handler_sink
 
         # Detect coroutine function or async callable — schedule on event loop
+        _async_meta: (
+            tuple[asyncio.AbstractEventLoop, bool, bool, threading.Thread | None] | None
+        ) = None
         if callable(sink) and _is_async_callable(sink):
             target_loop = loop
             if target_loop is None:
@@ -750,10 +758,12 @@ class Logger:
                 except RuntimeError:
                     target_loop = None
 
+            _created_loop = False
             if target_loop is None or not target_loop.is_running():
                 _started_loop = True
                 if target_loop is None:
                     target_loop = asyncio.new_event_loop()
+                    _created_loop = True
                 _loop_thread = threading.Thread(
                     target=target_loop.run_forever, daemon=True, name="logly-async-sink"
                 )
@@ -766,6 +776,9 @@ class Logger:
             _owns = _started_loop
             _original_sink: Callable[[str], Any] = sink
             _loop_thread_ref = _loop_thread if _started_loop else None
+            _async_futures = self._async_futures
+            _async_lock = self._async_lock
+            _async_meta = (_target_loop, _owns, _created_loop, _loop_thread_ref)
 
             async def _wrapper(message: str) -> None:
                 result = _original_sink(message)
@@ -774,9 +787,14 @@ class Logger:
                     await result  # type: ignore[misc]
 
             def _async_sink(message: str) -> None:
+                if _target_loop.is_closed():
+                    return
                 coro = _wrapper(message)
                 future = asyncio.run_coroutine_threadsafe(coro, _target_loop)
-                self._async_futures.append((future, _target_loop, _owns, _loop_thread_ref))
+                with _async_lock:
+                    if len(_async_futures) >= 64:
+                        _async_futures[:] = [item for item in _async_futures if not item[0].done()]
+                    _async_futures.append((future, _target_loop, _owns, _loop_thread_ref))
 
             sink = _async_sink
 
@@ -830,29 +848,38 @@ class Logger:
             rust_sink = sink
             reinstall_sink = str(target)
 
-        sink_id = self._native.add(
-            rust_sink,
-            level=level_name,
-            format=format,
-            colorize=colorize,
-            serialize=serialize,
-            pretty_json=pretty_json,
-            enqueue=enqueue,
-            rotation=rotation,
-            retention=retention,
-            compression=compression,
-            namer=namer,
-            delay=delay,
-            watch=watch,
-            mode=mode,
-            encoding=encoding,
-            filter=filter,
-            patch=patch,
-        )
+        try:
+            sink_id = self._native.add(
+                rust_sink,
+                level=level_name,
+                format=format,
+                colorize=colorize,
+                serialize=serialize,
+                pretty_json=pretty_json,
+                enqueue=enqueue,
+                rotation=rotation,
+                retention=retention,
+                compression=compression,
+                namer=namer,
+                delay=delay,
+                watch=watch,
+                mode=mode,
+                encoding=encoding,
+                filter=filter,
+                patch=patch,
+            )
+        except Exception:
+            if _async_meta is not None:
+                self._shutdown_async_loop(*_async_meta)
+            raise
 
-        if enqueue:
-            # Ensure background queues are drained during interpreter
-            # shutdown even if the application never calls complete().
+        if _async_meta is not None:
+            with self._async_lock:
+                self._async_sinks[sink_id] = _async_meta
+
+        if enqueue or _async_meta is not None:
+            # Ensure background queues and async sinks are drained during
+            # interpreter shutdown even if the application never calls complete().
             _enqueue_registry[self] = os.getpid()
 
         # Store sink config for reinstall
@@ -886,6 +913,23 @@ class Logger:
 
         return sink_id
 
+    @staticmethod
+    def _shutdown_async_loop(
+        loop: asyncio.AbstractEventLoop,
+        owns: bool,
+        created_loop: bool,
+        thread: threading.Thread | None,
+    ) -> None:
+        """Stop an owned async-sink loop thread and close internally created loops."""
+        if not owns or thread is threading.current_thread():
+            return
+        if loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None:
+            thread.join(timeout=5.0)
+        if created_loop and not loop.is_running() and not loop.is_closed():
+            loop.close()
+
     def remove(self, handler_id: int | None = None) -> None:
         """Remove a previously added handler.
 
@@ -901,10 +945,51 @@ class Logger:
         self._native.remove(handler_id)
         # Keep the Python-side mirror in sync so exception-visibility checks
         # (see log()) only consider still-active sinks.
-        if handler_id is None:
-            self._sink_configs.clear()
-        else:
-            self._sink_configs.pop(handler_id, None)
+        removed_async: list[
+            tuple[asyncio.AbstractEventLoop, bool, bool, threading.Thread | None]
+        ] = []
+        with self._async_lock:
+            if handler_id is None:
+                self._sink_configs.clear()
+                removed_async = list(self._async_sinks.values())
+                self._async_sinks.clear()
+            else:
+                self._sink_configs.pop(handler_id, None)
+                meta = self._async_sinks.pop(handler_id, None)
+                if meta is not None:
+                    removed_async.append(meta)
+        if removed_async:
+            removed_loop_ids = {id(meta[0]) for meta in removed_async}
+            with self._async_lock:
+                remaining: list[
+                    tuple[
+                        concurrent.futures.Future[Any],
+                        asyncio.AbstractEventLoop,
+                        bool,
+                        threading.Thread | None,
+                    ]
+                ] = []
+                to_wait: list[
+                    tuple[
+                        concurrent.futures.Future[Any],
+                        threading.Thread | None,
+                    ]
+                ] = []
+                for item in self._async_futures:
+                    if id(item[1]) in removed_loop_ids:
+                        to_wait.append((item[0], item[3]))
+                    else:
+                        remaining.append(item)
+                self._async_futures[:] = remaining
+            current = threading.current_thread()
+            for future, thread in to_wait:
+                if thread is not current:
+                    try:
+                        future.result()
+                    except Exception:
+                        pass
+            for meta in removed_async:
+                self._shutdown_async_loop(*meta)
 
     def complete(self) -> None:
         """Wait for the end of enqueued messages and asynchronous tasks.
@@ -914,22 +999,24 @@ class Logger:
         then it awaits all coroutine tasks scheduled by async sinks.
         """
         self._native.complete()
+        with self._async_lock:
+            pending = list(self._async_futures)
+            self._async_futures.clear()
+            active_loop_ids = {id(meta[0]) for meta in self._async_sinks.values()}
+        current = threading.current_thread()
         owned_loops: list[tuple[asyncio.AbstractEventLoop, threading.Thread | None]] = []
         seen: set[int] = set()
-        for future, loop, owns, thread in list(self._async_futures):
-            try:
-                future.result()
-            except Exception:
-                pass
-            if owns and id(loop) not in seen:
+        for future, loop, owns, thread in pending:
+            if thread is not current:
+                try:
+                    future.result()
+                except Exception:
+                    pass
+            if owns and id(loop) not in active_loop_ids and id(loop) not in seen:
                 seen.add(id(loop))
                 owned_loops.append((loop, thread))
-        self._async_futures.clear()
         for loop, thread in owned_loops:
-            if loop.is_running():
-                loop.call_soon_threadsafe(loop.stop)
-            if thread is not None:
-                thread.join(timeout=5.0)
+            self._shutdown_async_loop(loop, True, False, thread)
 
     def flush(self) -> None:
         """Flush all sinks, ensuring buffered records are written.
@@ -1896,6 +1983,9 @@ class Logger:
         )
         clone._start_time = self._start_time
         clone._disabled = set(self._disabled)
+        clone._async_futures = self._async_futures
+        clone._async_sinks = self._async_sinks
+        clone._async_lock = self._async_lock
         return clone
 
     def __copy__(self) -> Self:

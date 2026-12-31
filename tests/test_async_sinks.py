@@ -211,3 +211,53 @@ def test_class_like_async_sink_with_loop() -> None:
         assert any("explicit loop test" in m for m in async_sink.messages)
     finally:
         loop.close()
+
+
+def test_remove_stops_owned_async_sink_thread() -> None:
+    import threading
+
+    async def noop(msg: str) -> None:
+        pass
+
+    lg = Logger()
+    before = sum(1 for t in threading.enumerate() if t.name == "logly-async-sink")
+    for _ in range(10):
+        sid = lg.add(noop, format="{message}")
+        lg.info("x")
+        lg.remove(sid)
+    after = sum(1 for t in threading.enumerate() if t.name == "logly-async-sink")
+    assert after == before
+
+
+def test_async_futures_pruned_without_complete() -> None:
+    async def noop(msg: str) -> None:
+        pass
+
+    lg = Logger()
+    sid = lg.add(noop, format="{message}")
+    try:
+        for _ in range(500):
+            lg.info("msg")
+        # Futures must be pruned incrementally rather than growing without bound.
+        assert len(lg._async_futures) < 200
+    finally:
+        lg.complete()
+        lg.remove(sid)
+
+
+def test_async_sink_usable_after_complete() -> None:
+    messages: list[str] = []
+
+    async def collect(msg: str) -> None:
+        messages.append(msg)
+
+    lg = Logger()
+    sid = lg.add(collect, format="{message}")
+    try:
+        lg.info("first")
+        lg.complete()
+        lg.info("second")
+        lg.complete()
+    finally:
+        lg.remove(sid)
+    assert messages == ["first\n", "second\n"]
