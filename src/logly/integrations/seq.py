@@ -26,6 +26,7 @@ from __future__ import annotations
 import datetime
 import json
 import urllib.request
+from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["SeqSink"]
@@ -101,16 +102,23 @@ class SeqSink:
         self._event_template = event_template or {}
         self._timeout = timeout
 
-    def write(self, message: str) -> None:
-        """Send one log entry to Seq.
-
-        Args:
-            message: The formatted log message to send.
-        """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        severity = self._detect_severity(msg)
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            severity = _SEVERITY_MAP.get(level_name) or _SEVERITY_MAP.get(
+                canonical_from_priority(priority_from_record(record, level_name)),
+                "Information",
+            )
+        else:
+            severity = self._detect_severity(msg)
         timestamp = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
 
         event: dict[str, Any] = {
@@ -123,6 +131,18 @@ class SeqSink:
         event.update(self._event_template)
 
         self._send_event(event)
+
+    def write(self, message: str) -> None:
+        """Send one log entry to Seq.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Seq using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_severity(message: str) -> str:

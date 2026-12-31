@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from collections.abc import Mapping
+from typing import Any
 
 _IMPORT_MSG = (  # pragma: no cover
     "newrelic is required for Logly New Relic integration.\n"
@@ -95,24 +97,48 @@ class NewRelicSink:
 
         self._application = newrelic.agent.application()  # pragma: no cover
 
-    def write(self, message: str) -> None:
-        """Send one log entry to New Relic.
-
-        Args:
-            message: The formatted log message to send.
-        """
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
         import newrelic.agent  # noqa: PLC0415  # pragma: no cover
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        severity = self._detect_severity(msg)
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            if level_name in ("NOTICE", "SUCCESS", "AUDIT"):
+                severity = "INFO"
+            elif level_name == "TRACE":
+                severity = "DEBUG"
+            elif level_name in ("DEBUG", "INFO", "WARNING", "ERROR", "FAIL", "CRITICAL", "FATAL"):
+                severity = level_name
+            else:
+                bucket = canonical_from_priority(priority_from_record(record, level_name))
+                severity = "DEBUG" if bucket == "TRACE" else bucket
+        else:
+            severity = self._detect_severity(msg)
 
         newrelic.agent.record_log_event(  # pragma: no cover
             msg,
             level=severity,
             application=self._application,
         )
+
+    def write(self, message: str) -> None:
+        """Send one log entry to New Relic.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to New Relic using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_severity(message: str) -> str:

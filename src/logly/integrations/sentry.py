@@ -21,6 +21,7 @@ Install with::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -121,17 +122,31 @@ class SentrySink:
 
         sentry_sdk.init(**init_kwargs)  # pragma: no cover
 
-    def write(self, message: str) -> None:
-        """Capture one log message as a Sentry event."""
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
         try:
             import sentry_sdk  # noqa: PLC0415  # pragma: no cover
         except ImportError:
             return
 
-        from logly.integrations._utils import detect_canonical_level, strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            detect_canonical_level,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        detected_level: _SentryLevel = _SENTRY_LEVEL_MAP.get(detect_canonical_level(msg), "info")
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            detected_level: _SentryLevel = _SENTRY_LEVEL_MAP.get(
+                level_name
+            ) or _SENTRY_LEVEL_MAP.get(
+                canonical_from_priority(priority_from_record(record, level_name)),
+                "info",
+            )
+        else:
+            detected_level = _SENTRY_LEVEL_MAP.get(detect_canonical_level(msg), "info")
 
         level_order: dict[str, int] = {"debug": 0, "info": 1, "warning": 2, "error": 3, "fatal": 4}
         threshold = level_order.get(_SENTRY_LEVEL_MAP.get(self._level, "warning"), 2)
@@ -141,6 +156,14 @@ class SentrySink:
         with sentry_sdk.new_scope() as scope:
             scope.set_level(detected_level)
             sentry_sdk.capture_message(msg, level=detected_level)  # pragma: no cover
+
+    def write(self, message: str) -> None:
+        """Capture one log message as a Sentry event."""
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Capture one Logly record as a Sentry event using its real level."""
+        self._emit(message, record=record)
 
     def flush(self) -> None:
         """Flush Sentry transport."""

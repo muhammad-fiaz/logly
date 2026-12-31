@@ -24,9 +24,13 @@ Install with::
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Mapping
 from typing import Any
 
-_has_otel = importlib.util.find_spec("opentelemetry") is not None  # pragma: no cover
+try:  # pragma: no cover
+    _has_otel: bool = importlib.util.find_spec("opentelemetry") is not None
+except (ModuleNotFoundError, ValueError):  # pragma: no cover
+    _has_otel = False
 try:  # pragma: no cover
     _has_azure_monitor = importlib.util.find_spec("azure.monitor") is not None
 except (ModuleNotFoundError, ValueError):  # pragma: no cover
@@ -103,16 +107,42 @@ class AzureMonitorSink:
         self._provider: Any = LoggerProvider()
         self._logger: Any = self._provider.get_logger("logly.azure_monitor")
 
-    def write(self, message: str) -> None:
-        """Send one log entry to Azure Monitor.
-
-        Args:
-            message: The formatted log message to send.
-        """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        severity = self._detect_severity(msg)
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            bucket = {
+                "TRACE": "TRACE",
+                "DEBUG": "TRACE",
+                "INFO": "INFO",
+                "NOTICE": "INFO",
+                "SUCCESS": "INFO",
+                "AUDIT": "INFO",
+                "WARNING": "WARN",
+                "ERROR": "ERROR",
+                "FAIL": "ERROR",
+                "CRITICAL": "FATAL",
+                "FATAL": "FATAL",
+            }.get(level_name)
+            if bucket is None:
+                c = canonical_from_priority(priority_from_record(record, level_name))
+                bucket = {
+                    "CRITICAL": "FATAL",
+                    "ERROR": "ERROR",
+                    "WARNING": "WARN",
+                    "TRACE": "TRACE",
+                    "DEBUG": "TRACE",
+                }.get(c, "INFO")
+            severity = bucket
+        else:
+            severity = self._detect_severity(msg)
 
         try:
             from opentelemetry._logs import SeverityNumber
@@ -126,6 +156,18 @@ class AzureMonitorSink:
             body=msg,
             attributes={},
         )
+
+    def write(self, message: str) -> None:
+        """Send one log entry to Azure Monitor.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Azure Monitor using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_severity(message: str) -> str:

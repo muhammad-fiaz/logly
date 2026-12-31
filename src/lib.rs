@@ -261,6 +261,7 @@ struct PyObjectSink {
     formatter: Box<dyn format::Formatter>,
     filter: Box<dyn filter::Filter>,
     colorize: bool,
+    has_write_record: bool,
 }
 
 impl sink::Sink for PyObjectSink {
@@ -283,7 +284,12 @@ impl sink::Sink for PyObjectSink {
             // a logging call must not crash the application because one
             // custom sink misbehaved. The record is still considered
             // delivered so dispatch continues to the remaining sinks.
-            if py_sink.is_callable() {
+            if self.has_write_record {
+                let record_dict = record_to_py_dict(py, record);
+                if let Err(error) = py_sink.call_method1("write_record", (line, record_dict)) {
+                    eprintln!("logly: python sink raised {error}");
+                }
+            } else if py_sink.is_callable() {
                 if let Err(error) = py_sink.call1((line,)) {
                     eprintln!("logly: python sink raised {error}");
                 }
@@ -1109,6 +1115,10 @@ impl PyLogger {
                     "namer requires a file path sink (it customizes rotated file names)",
                 ));
             }
+            let has_write_record = sink
+                .bind(py)
+                .getattr("write_record")
+                .is_ok_and(|attr| attr.is_callable());
             let slot = PySlot::new(sink);
             py_slots_for_sink.push(Arc::clone(&slot));
             Arc::new(PyObjectSink {
@@ -1116,6 +1126,7 @@ impl PyLogger {
                 formatter,
                 filter: filter_chain,
                 colorize: colorize.unwrap_or(false),
+                has_write_record,
             })
         };
 

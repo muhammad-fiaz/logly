@@ -16,6 +16,8 @@ Install with::
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 __all__ = ["PropagateHandler"]
 
@@ -59,30 +61,41 @@ class PropagateHandler(logging.Handler):
             record: The log record (unused).
         """
 
-    def write(self, message: str) -> None:
-        """Write a formatted Logly message to stdlib logging.
+    def _emit_line(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+        )
 
-        The log level is inferred from the message content (e.g., messages
-        containing "ERROR" are emitted at ERROR level).
-
-        Args:
-            message: The formatted log line from Logly.
-        """
-        # Determine stdlib level from Logly level prefix
-        from logly.integrations._utils import detect_canonical_level  # noqa: PLC0415
-
-        canonical = detect_canonical_level(message)
-        level = logging.INFO
-        if canonical in ("TRACE", "DEBUG"):
-            level = logging.DEBUG
-        elif canonical == "WARNING":
-            level = logging.WARNING
-        elif canonical == "ERROR":
-            level = logging.ERROR
-        elif canonical == "CRITICAL":
-            level = logging.CRITICAL
+        level_name = level_from_record(record, message)
+        canonical_map: dict[str, int] = {
+            "TRACE": logging.DEBUG,
+            "DEBUG": logging.DEBUG,
+            "INFO": logging.INFO,
+            "NOTICE": logging.INFO,
+            "SUCCESS": logging.INFO,
+            "AUDIT": logging.INFO,
+            "WARNING": logging.WARNING,
+            "ERROR": logging.ERROR,
+            "FAIL": logging.ERROR,
+            "CRITICAL": logging.CRITICAL,
+            "FATAL": logging.CRITICAL,
+        }
+        level = canonical_map.get(level_name)
+        if level is None:
+            bucket = canonical_from_priority(priority_from_record(record, level_name))
+            level = canonical_map.get(bucket, logging.INFO)
 
         self._logger.log(level, message.rstrip())
+
+    def write(self, message: str) -> None:
+        """Write a formatted Logly message to stdlib logging."""
+        self._emit_line(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Write a Logly record to stdlib logging using its real level."""
+        self._emit_line(message, record=record)
 
     def flush(self) -> None:
         """Flush is a no-op for stdlib logging."""

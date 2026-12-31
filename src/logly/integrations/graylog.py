@@ -29,6 +29,7 @@ import socket
 import struct
 import time
 import zlib
+from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["GraylogSink"]
@@ -139,17 +140,24 @@ class GraylogSink:
                 self._socket.connect((self.host, self.port))
         return self._socket
 
-    def write(self, message: str) -> None:
-        """Send one log entry as GELF to Graylog.
-
-        Args:
-            message: The formatted log message to send.
-        """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
         hostname = self.hostname_override or platform.node()
-        gelf_level = _GELF_LEVEL_MAP.get(self._detect_level(msg), 6)
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            gelf_level = _GELF_LEVEL_MAP.get(level_name)
+            if gelf_level is None:
+                bucket = canonical_from_priority(priority_from_record(record, level_name))
+                gelf_level = _GELF_LEVEL_MAP.get(bucket, 6)
+        else:
+            gelf_level = _GELF_LEVEL_MAP.get(self._detect_level(msg), 6)
 
         event: dict[str, Any] = {
             "version": self.graylog_version,
@@ -181,6 +189,18 @@ class GraylogSink:
                     sock.sendto(payload, (self.host, self.port))  # pragma: no cover
         except Exception:
             self.close()
+
+    def write(self, message: str) -> None:
+        """Send one log entry as GELF to Graylog.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Graylog using its real level."""
+        self._emit(message, record=record)
 
     def _send_chunked(self, data: bytes) -> None:
         """Send data as GELF chunks over UDP.

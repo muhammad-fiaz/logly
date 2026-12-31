@@ -2,12 +2,39 @@
 
 from __future__ import annotations
 
+import dataclasses
+import datetime
+import enum
+import pathlib
 import re
+import sys
+import threading
+import urllib.parse
+import uuid
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 from logly import logger
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_BUILTIN_PRIORITIES: dict[str, int] = {
+    "TRACE": 5,
+    "DEBUG": 10,
+    "INFO": 20,
+    "NOTICE": 25,
+    "SUCCESS": 30,
+    "AUDIT": 35,
+    "WARNING": 40,
+    "ERROR": 50,
+    "FAIL": 55,
+    "CRITICAL": 60,
+    "FATAL": 70,
+}
+_SECRET_QUERY_KEYS = frozenset(
+    {"api_key", "apikey", "key", "token", "access_token", "password", "secret", "sig", "signature"}
+)
+_recursion_tls = threading.local()
 
 
 def strip_ansi(text: str) -> str:
@@ -20,6 +47,105 @@ def strip_ansi(text: str) -> str:
         The string with all ANSI escape sequences removed.
     """
     return _ANSI_RE.sub("", text)
+
+
+def report_error(source: str, exc: BaseException) -> None:
+    """Write an integration failure to stderr without crashing the caller."""
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.write(f"logly: {source} error: {exc}\n")
+    except Exception:
+        pass
+
+
+def redact_url(url: str) -> str:
+    """Strip credentials and secret query parameters from a URL or DSN."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        netloc = parsed.netloc
+        if "@" in netloc:
+            netloc = f"***@{netloc.rsplit('@', 1)[1]}"
+        query = parsed.query
+        if query:
+            pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+            redacted = [(k, "***" if k.lower() in _SECRET_QUERY_KEYS else v) for k, v in pairs]
+            query = urllib.parse.urlencode(redacted)
+        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+    except Exception:
+        return "<redacted-url>"
+
+
+def json_default(value: Any) -> Any:
+    """Serialize common non-JSON Python values safely."""
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, datetime.timedelta):
+        return value.total_seconds()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if isinstance(value, (uuid.UUID, pathlib.PurePath)):
+        return str(value)
+    if isinstance(value, enum.Enum):
+        return value.value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    try:
+        return str(value)
+    except Exception:
+        return "<unrepresentable>"
+
+
+def level_from_record(record: Mapping[str, Any] | None, message: str = "") -> str:
+    """Return the exact record level name when available.
+
+    Uses ``record["level"]`` directly so message content never overrides
+    the true level. Falls back to :func:`detect_canonical_level` only when
+    called without a record (e.g. direct ``sink.write(msg)``).
+    """
+    if record is not None and record.get("level"):
+        return str(record["level"]).upper()
+    return detect_canonical_level(message)
+
+
+def priority_from_record(record: Mapping[str, Any] | None, level: str) -> int:
+    """Return numeric priority from *record* or the built-in level table."""
+    if record is not None:
+        raw = record.get("priority")
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+    return _BUILTIN_PRIORITIES.get(level.upper(), 20)
+
+
+def canonical_from_priority(priority: int) -> str:
+    """Map a numeric Logly priority to a canonical severity bucket."""
+    if priority >= 60:
+        return "CRITICAL"
+    if priority >= 50:
+        return "ERROR"
+    if priority >= 40:
+        return "WARNING"
+    if priority >= 20:
+        return "INFO"
+    if priority >= 10:
+        return "DEBUG"
+    return "TRACE"
+
+
+@contextmanager
+def suppress_logly_recursion() -> Generator[None, None, None]:
+    """Mark the current thread as executing inside an integration sink."""
+    prev = getattr(_recursion_tls, "depth", 0)
+    _recursion_tls.depth = prev + 1
+    try:
+        yield
+    finally:
+        _recursion_tls.depth = prev
+
+
+def is_recursion_suppressed() -> bool:
+    """Return True if the current thread is inside an integration sink."""
+    return bool(getattr(_recursion_tls, "depth", 0))
 
 
 def detect_canonical_level(message: str) -> str:
@@ -66,5 +192,5 @@ def cli_echo(message: Any = None, *, err: bool = False) -> None:
     level = "WARNING" if err else "INFO"
     try:
         logger.log(level, str(message))
-    except Exception:
-        pass
+    except Exception as exc:
+        report_error("cli_echo", exc)

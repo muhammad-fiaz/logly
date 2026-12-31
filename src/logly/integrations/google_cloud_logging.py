@@ -23,6 +23,7 @@ Install with::
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Mapping
 from typing import Any
 
 try:  # pragma: no cover
@@ -105,16 +106,28 @@ class GoogleCloudLoggingSink:
         self._resource = resource
         self._gcl_logger = self._client.logger(log_name)
 
-    def write(self, message: str) -> None:
-        """Send one log entry to Google Cloud Logging.
-
-        Args:
-            message: The formatted log message to send.
-        """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        severity = self._detect_severity(msg)
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            if level_name in ("NOTICE", "SUCCESS", "AUDIT"):
+                severity = "INFO"
+            elif level_name == "TRACE":
+                severity = "DEBUG"
+            elif level_name in ("DEBUG", "INFO", "WARNING", "ERROR", "FAIL", "CRITICAL", "FATAL"):
+                severity = level_name
+            else:
+                bucket = canonical_from_priority(priority_from_record(record, level_name))
+                severity = "DEBUG" if bucket == "TRACE" else bucket
+        else:
+            severity = self._detect_severity(msg)
 
         struct_data: dict[str, Any] = {
             "message": msg,
@@ -124,6 +137,18 @@ class GoogleCloudLoggingSink:
             struct_data,
             severity=severity,
         )
+
+    def write(self, message: str) -> None:
+        """Send one log entry to Google Cloud Logging.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Google Cloud Logging using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_severity(message: str) -> str:

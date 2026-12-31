@@ -21,6 +21,7 @@ Install with::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 _IMPORT_MSG = (  # pragma: no cover
@@ -83,13 +84,64 @@ class OTelLogSink:
         self._provider: Any = SDKLoggerProvider(resource=resource)
         self._otel_logger: Any = self._provider.get_logger(service_name)
 
-    def write(self, message: str) -> None:
-        """Forward one rendered message to the OTel logger."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         clean = strip_ansi(message.rstrip("\n"))
-        severity = self._resolve_severity(clean)
+        if record is not None:
+            level_name = level_from_record(record, clean)
+            severity = self._severity_for_level(
+                level_name, priority_from_record(record, level_name)
+            )
+        else:
+            severity = self._resolve_severity(clean)
         self._otel_logger.emit(severity_number=severity, body=clean)
+
+    def write(self, message: str) -> None:
+        """Forward one rendered message to the OTel logger."""
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Forward one Logly record to the OTel logger using its real level."""
+        self._emit(message, record=record)
+
+    @staticmethod
+    def _severity_for_level(level_name: str, priority: int) -> int:
+        from logly.integrations._utils import canonical_from_priority  # noqa: PLC0415
+
+        try:
+            from opentelemetry._logs import SeverityNumber  # pragma: no cover
+        except (ImportError, AttributeError):
+            return 9
+
+        bucket = {
+            "TRACE": "TRACE",
+            "DEBUG": "DEBUG",
+            "INFO": "INFO",
+            "NOTICE": "INFO",
+            "SUCCESS": "INFO",
+            "AUDIT": "INFO",
+            "WARNING": "WARNING",
+            "ERROR": "ERROR",
+            "FAIL": "ERROR",
+            "CRITICAL": "CRITICAL",
+            "FATAL": "CRITICAL",
+        }.get(level_name) or canonical_from_priority(priority)
+        if bucket == "CRITICAL":
+            return SeverityNumber.FATAL.value
+        if bucket == "ERROR":
+            return SeverityNumber.ERROR.value
+        if bucket == "WARNING":
+            return SeverityNumber.WARN.value
+        if bucket == "TRACE":
+            return SeverityNumber.TRACE.value
+        if bucket == "DEBUG":
+            return SeverityNumber.DEBUG.value
+        return SeverityNumber.INFO.value
 
     @staticmethod
     def _resolve_severity(message: str) -> int:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import socket
 import time
+from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["LogstashSink"]
@@ -116,20 +117,20 @@ class LogstashSink:
                 self._socket.connect((self.host, self.port))
         return self._socket
 
-    def write(self, message: str) -> None:
-        """Send one log entry as JSON to Logstash.
-
-        Args:
-            message: The formatted log message to send.
-        """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import level_from_record, strip_ansi  # noqa: PLC0415
 
         msg = strip_ansi(message.rstrip("\n"))
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            level = "DEBUG" if level_name == "TRACE" else level_name
+        else:
+            level = self._detect_level(msg)
         event: dict[str, Any] = {
             "@timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime()) + "000Z",
             "@version": "1",
             "message": msg,
-            "level": self._detect_level(msg),
+            "level": level,
         }
 
         if self.message_type:
@@ -157,6 +158,18 @@ class LogstashSink:
                 sock.sendto(data, (self.host, self.port))  # pragma: no cover
         except Exception:
             self.close()
+
+    def write(self, message: str) -> None:
+        """Send one log entry as JSON to Logstash.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Logstash using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_level(message: str) -> str:
