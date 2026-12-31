@@ -118,16 +118,9 @@ mongodb = [
 postgresql = [
     "psycopg2-binary>=2.9",
 ]
-# Note: discord/slack handlers work with stdlib urllib by default.
-# These extras are optional (for users who already use aiohttp/slack-sdk).
-discord = [
-    "aiohttp>=3.0",
-]
-slack = [
-    "slack-sdk>=3.43.0",
-]
 # Built-in integrations (no extra needed, stdlib only):
-# stdlib, propagate, http, email, datadog, seq, telemetry, loki, logstash, graylog
+# stdlib, propagate, http, email, discord, slack, datadog, seq,
+# telemetry, loki, logstash, graylog
 apscheduler = [
     "apscheduler>=3.10",
 ]
@@ -181,8 +174,6 @@ all = [
     "pika>=1.3",
     "pymongo>=4.0",
     "psycopg2-binary>=2.9",
-    "aiohttp>=3.0",
-    "slack-sdk>=3.43.0",
     "apscheduler>=3.10",
     "rq>=1.10",
     "click>=8.0",
