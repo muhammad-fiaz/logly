@@ -723,6 +723,23 @@ struct PyLogger {
     started_epoch_secs: f64,
 }
 
+impl Drop for PyLogger {
+    fn drop(&mut self) {
+        let sinks = self.engine.get_mut().ok().map(|engine| {
+            let snapshot = engine.sink_snapshot();
+            let _ = engine.remove_sink(None);
+            snapshot
+        });
+        if let Some(sinks) = sinks
+            && !sinks.is_empty()
+        {
+            // Release the GIL while dropping sinks so background enqueue
+            // workers executing Python callbacks can finish without deadlocking.
+            Python::attach(|py| py.detach(|| drop(sinks)));
+        }
+    }
+}
+
 /// Returns the current Unix epoch time as fractional seconds.
 fn now_epoch_secs() -> f64 {
     let now = std::time::SystemTime::now()

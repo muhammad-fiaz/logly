@@ -39,7 +39,7 @@
 
 use error::{LoglyError, LoglyResult};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 /// Controls how the message queue behaves when it reaches capacity.
@@ -102,6 +102,7 @@ pub struct BackgroundWorker<T: Send + 'static> {
     handle: Option<JoinHandle<()>>,
     pending: Arc<Mutex<usize>>,
     pending_changed: Arc<Condvar>,
+    worker_thread_id: Arc<OnceLock<thread::ThreadId>>,
 }
 
 impl<T: Send + 'static> BackgroundWorker<T> {
@@ -126,8 +127,10 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     {
         let pending = Arc::new(Mutex::new(0usize));
         let pending_changed = Arc::new(Condvar::new());
+        let worker_thread_id = Arc::new(OnceLock::new());
         let pending_clone = Arc::clone(&pending);
         let pending_changed_clone = Arc::clone(&pending_changed);
+        let worker_id_clone = Arc::clone(&worker_thread_id);
 
         let (channel_sender, receiver) = match backpressure {
             Backpressure::Block => {
@@ -145,6 +148,7 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         };
 
         let handle = thread::spawn(move || {
+            let _ = worker_id_clone.set(thread::current().id());
             Self::worker_loop(receiver, callback, pending_clone, pending_changed_clone);
         });
 
@@ -153,6 +157,7 @@ impl<T: Send + 'static> BackgroundWorker<T> {
             handle: Some(handle),
             pending,
             pending_changed,
+            worker_thread_id,
         }
     }
 
@@ -207,7 +212,13 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     }
 
     /// Waits until all accepted messages have been processed.
+    ///
+    /// Returns immediately when called from the worker thread itself to avoid
+    /// a self-deadlock (e.g. a sink invoking `logger.complete()`).
     pub fn wait_empty(&self) {
+        if self.worker_thread_id.get() == Some(&thread::current().id()) {
+            return;
+        }
         let Ok(mut pending) = self.pending.lock() else {
             return;
         };
@@ -248,14 +259,28 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     ) where
         F: Fn(T),
     {
-        while let Ok(message) = receiver.recv() {
-            callback(message);
-            if let Ok(mut count) = pending.lock() {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    pending_changed.notify_all();
+        struct PendingGuard<'a> {
+            pending: &'a Mutex<usize>,
+            pending_changed: &'a Condvar,
+        }
+
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut count) = self.pending.lock() {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.pending_changed.notify_all();
+                    }
                 }
             }
+        }
+
+        while let Ok(message) = receiver.recv() {
+            let _guard = PendingGuard {
+                pending: &pending,
+                pending_changed: &pending_changed,
+            };
+            callback(message);
         }
     }
 }
@@ -461,5 +486,41 @@ mod tests {
     #[test]
     fn backpressure_default_is_drop_newest() {
         assert_eq!(Backpressure::default(), Backpressure::DropNewest);
+    }
+
+    #[test]
+    fn wait_empty_returns_when_called_from_worker_thread() {
+        let holder: Arc<Mutex<Option<Arc<BackgroundWorker<()>>>>> = Arc::new(Mutex::new(None));
+        let holder_clone = Arc::clone(&holder);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_clone = Arc::clone(&done);
+        let worker = Arc::new(BackgroundWorker::new(4, Backpressure::Block, move |()| {
+            if let Ok(guard) = holder_clone.lock()
+                && let Some(ref w) = *guard
+            {
+                w.wait_empty();
+            }
+            done_clone.store(true, Ordering::SeqCst);
+        }));
+        *holder.lock().unwrap() = Some(Arc::clone(&worker));
+        worker.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !done.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(done.load(Ordering::SeqCst), "wait_empty deadlocked worker");
+        worker.wait_empty();
+        // Break the test cycle cleanly before asserting exit.
+        *holder.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn wait_empty_does_not_hang_if_callback_panics() {
+        let worker = BackgroundWorker::new(4, Backpressure::Block, |should_panic: bool| {
+            assert!(!should_panic, "intentional panic");
+        });
+        worker.send(true).unwrap();
+        worker.wait_empty();
+        let _ = worker.shutdown();
     }
 }

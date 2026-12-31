@@ -120,3 +120,52 @@ class TestConcurrencyEnqueue:
 
         assert all(not thread.is_alive() for thread in threads)
         assert len(sink.messages) == 800
+
+    def test_complete_from_inside_enqueue_sink_does_not_deadlock(self) -> None:
+        """Calling complete() inside an enqueue worker must not self-deadlock."""
+        import subprocess
+        import sys
+
+        code = (
+            "from logly import Logger\n"
+            "lg = Logger()\n"
+            "done = []\n"
+            "def sink(msg):\n"
+            "    if not done:\n"
+            "        done.append(1)\n"
+            "        lg.complete()\n"
+            "lg.add(sink, enqueue=True, format='{message}')\n"
+            "lg.info('trigger')\n"
+            "lg.complete()\n"
+            "lg.remove()\n"
+            "assert done == [1]\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], timeout=5, check=False)
+        assert proc.returncode == 0
+
+    def test_gc_collect_dropping_enqueue_logger_does_not_deadlock(self) -> None:
+        """Dropping an enqueue logger during gc.collect() must release the GIL."""
+        import subprocess
+        import sys
+
+        code = (
+            "import gc, threading\n"
+            "from logly import Logger\n"
+            "in_sink = threading.Event()\n"
+            "go = threading.Event()\n"
+            "def sink(msg):\n"
+            "    if msg.strip() == 'm0':\n"
+            "        in_sink.set()\n"
+            "        go.wait(5.0)\n"
+            "lg = Logger()\n"
+            "lg.add(sink, enqueue=True, format='{message}')\n"
+            "lg.info('m0')\n"
+            "in_sink.wait(2.0)\n"
+            "lg.info('m1')\n"
+            "timer = threading.Timer(0.1, go.set)\n"
+            "timer.start()\n"
+            "del lg\n"
+            "gc.collect()\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], timeout=5, check=False)
+        assert proc.returncode == 0
