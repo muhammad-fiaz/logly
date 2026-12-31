@@ -6,15 +6,13 @@ for type safety and IDE support.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, TextIO, TypeAlias
+from typing import BinaryIO, Protocol, TextIO, TypeAlias
 
 LevelType: TypeAlias = str | int
 """Type alias for log levels - either a string name (e.g. ``"INFO"``) or integer."""
-
-SinkTarget: TypeAlias = str | Path | TextIO | Callable[[str], object]
-"""Type alias for valid sink targets - file paths, file objects, or callables."""
 
 FormatterCallable: TypeAlias = Callable[[dict[str, object]], str]
 """Type alias for custom formatter callables that accept a record dict and return a string."""
@@ -42,3 +40,9 @@ class WriteSink(Protocol):
         Returns:
             Any return value (typically ignored by Logly).
         """
+
+
+SinkTarget: TypeAlias = (
+    str | Path | TextIO | BinaryIO | WriteSink | logging.Handler | Callable[[str], object]
+)
+"""Type alias for valid sink targets - file paths, streams, handlers, or callables."""

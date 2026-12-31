@@ -228,7 +228,7 @@ def _validate_sink_args(
     rotation: str | int | object | None,
     retention: int | str | object | None,
     compression: str | object | None,
-    namer: Callable[[str], str | os.PathLike] | None,
+    namer: Callable[[str], str | os.PathLike[str]] | None,
     mode: str,
     buffering: int,
     opener: Callable[..., object] | None,
@@ -573,7 +573,7 @@ class Logger:
         rotation: str | int | object | None = None,
         retention: int | str | object | None = None,
         compression: str | object | None = None,
-        namer: Callable[[str], str | os.PathLike] | None = None,
+        namer: Callable[[str], str | os.PathLike[str]] | None = None,
         enqueue: bool = False,
         colorize: bool | None = None,
         backtrace: bool = True,
@@ -1039,7 +1039,7 @@ class Logger:
             type[BaseException] | tuple[type[BaseException], ...] | Callable[..., Any] | None
         ) = Exception,
         *,
-        level: str = "ERROR",
+        level: LevelType = "ERROR",
         reraise: bool = False,
         onerror: Callable[[BaseException], None] | None = None,
         exclude: type[BaseException] | tuple[type[BaseException], ...] | None = None,
@@ -1585,7 +1585,7 @@ class Logger:
                         "function": caller_func or "",
                         "module": caller_module or "",
                     }
-                    effective_kwargs: dict[str, object] = {**kwargs, "record": record_sub}
+                    effective_kwargs: dict[str, object] = {"record": record_sub, **kwargs}
                 else:
                     effective_kwargs = dict(kwargs) if kwargs else {}
 
@@ -2070,7 +2070,7 @@ class _CatchContext:
         logger: Logger,
         *,
         reraise: bool,
-        level: str,
+        level: LevelType,
         onerror: Callable[[BaseException], None] | None = None,
         exception_type: type[BaseException] | tuple[type[BaseException], ...] = Exception,
         exclude: type[BaseException] | tuple[type[BaseException], ...] | None = None,
