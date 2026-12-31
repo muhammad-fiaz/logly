@@ -95,6 +95,7 @@ class RabbitMQHandler:
         self._timeout = timeout
         self._connection: Any = None
         self._channel: Any = None
+        self._logly_close_on_remove = True
 
     def _ensure_connection(self) -> Any:
         """Ensure a connection and channel exist."""
@@ -114,28 +115,35 @@ class RabbitMQHandler:
         """Publish one log message to RabbitMQ."""
         import pika as _pika  # noqa: PLC0415  # pragma: no cover
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         try:
-            channel = self._ensure_connection()
-            payload = json.dumps(
-                {
-                    "message": strip_ansi(message.rstrip("\n")),
-                    "timestamp": time.time(),
-                }
-            )
-            channel.basic_publish(  # pragma: no cover
-                exchange=self._exchange,
-                routing_key=self._routing_key,
-                body=payload.encode("utf-8"),
-                properties=_pika.BasicProperties(
-                    delivery_mode=2 if self._durable else 1,
-                    content_type="application/json",
-                ),
-            )
-        except Exception:
-            self._channel = None
-            self._connection = None
+            with suppress_logly_recursion():
+                channel = self._ensure_connection()
+                payload = json.dumps(
+                    {
+                        "message": strip_ansi(message.rstrip("\n")),
+                        "timestamp": time.time(),
+                    },
+                    default=json_default,
+                )
+                channel.basic_publish(  # pragma: no cover
+                    exchange=self._exchange,
+                    routing_key=self._routing_key,
+                    body=payload.encode("utf-8"),
+                    properties=_pika.BasicProperties(
+                        delivery_mode=2 if self._durable else 1,
+                        content_type="application/json",
+                    ),
+                )
+        except Exception as exc:
+            report_error("RabbitMQHandler", RuntimeError(type(exc).__name__))
+            self.close()
 
     def flush(self) -> None:
         """No-op for RabbitMQ handler."""

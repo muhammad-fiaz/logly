@@ -60,8 +60,10 @@ class TestRedisHandlerWrite:
     def test_write_list_mode(self) -> None:
         handler = self._make_handler(mode="list")
         handler.write("hello redis\n")
-        handler._client.lpush.assert_called_once()
-        handler._client.ltrim.assert_called_once()
+        pipe = handler._client.pipeline.return_value
+        pipe.lpush.assert_called_once()
+        pipe.ltrim.assert_called_once()
+        pipe.execute.assert_called_once()
 
     def test_write_stream_mode(self) -> None:
         handler = self._make_handler(mode="stream")
@@ -71,14 +73,17 @@ class TestRedisHandlerWrite:
     def test_write_strips_newline(self) -> None:
         handler = self._make_handler(mode="list")
         handler.write("msg\n")
-        call_args = handler._client.lpush.call_args
+        pipe = handler._client.pipeline.return_value
+        call_args = pipe.lpush.call_args
         entry = json.loads(call_args[0][1])
         assert entry["message"] == "msg"
 
     def test_write_empty_message(self) -> None:
         handler = self._make_handler(mode="list")
         handler.write("\n")
-        handler._client.lpush.assert_called_once()
+        pipe = handler._client.pipeline.return_value
+        pipe.lpush.assert_called_once()
+        pipe.execute.assert_called_once()
 
 
 class TestRedisHandlerFlush:
