@@ -975,21 +975,47 @@ class Logger:
         self._native.remove(handler_id)
         # Keep the Python-side mirror in sync so exception-visibility checks
         # (see log()) only consider still-active sinks.
+        removed_sinks: list[object] = []
         removed_async: list[
             tuple[asyncio.AbstractEventLoop, bool, bool, threading.Thread | None]
         ] = []
         with self._async_lock:
             if handler_id is None:
+                removed_sinks = [sink for sink, _cfg in self._sink_configs.values()]
                 self._sink_configs.clear()
                 self._level_sink_ids.clear()
                 removed_async = list(self._async_sinks.values())
                 self._async_sinks.clear()
             else:
-                self._sink_configs.pop(handler_id, None)
+                removed_entry = self._sink_configs.pop(handler_id, None)
+                if removed_entry is not None:
+                    removed_sinks.append(removed_entry[0])
                 self._level_sink_ids.discard(handler_id)
                 meta = self._async_sinks.pop(handler_id, None)
                 if meta is not None:
                     removed_async.append(meta)
+        for removed_sink in removed_sinks:
+            if getattr(removed_sink, "_logly_close_on_remove", False):
+                flush_fn = getattr(removed_sink, "flush", None)
+                if callable(flush_fn):
+                    try:
+                        flush_fn()
+                    except Exception as exc:
+                        if sys.stderr is not None:
+                            try:
+                                print(f"logly: sink flush raised {exc}", file=sys.stderr)  # noqa: T201
+                            except Exception:
+                                pass
+                close_fn = getattr(removed_sink, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception as exc:
+                        if sys.stderr is not None:
+                            try:
+                                print(f"logly: sink close raised {exc}", file=sys.stderr)  # noqa: T201
+                            except Exception:
+                                pass
         if removed_async:
             removed_loop_ids = {id(meta[0]) for meta in removed_async}
             with self._async_lock:
