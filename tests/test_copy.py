@@ -1,6 +1,7 @@
 """Tests for Logger.__copy__() and Logger.__deepcopy__()."""
 
 import copy
+import logging
 
 from logly import Logger
 
@@ -25,6 +26,32 @@ class TestCopy:
         lg = Logger()
         shallow = copy.copy(lg)
         assert shallow is not lg
+
+    def test_clone_shares_disabled_and_level_sink_state(self) -> None:
+        lg = Logger(name="shared")
+        child = lg.bind(user="alice")
+        captured: list[logging.LogRecord] = []
+
+        class ListHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                captured.append(record)
+
+        handler = ListHandler(level=logging.WARNING)
+        sink_id = lg.add(handler, level="DEBUG", format="{message}")
+        try:
+            child.info("filtered out by handler level")
+            child.warning("kept by handler level")
+            assert len(captured) == 1
+            assert captured[0].levelno == 40
+            assert "kept by handler level" in captured[0].getMessage()
+
+            lg.disable("shared")
+            assert "shared" in child._disabled
+            child.warning("silenced")
+            assert len(captured) == 1
+        finally:
+            lg.enable("shared")
+            lg.remove(sink_id)
 
 
 class TestDeepCopy:

@@ -88,6 +88,21 @@ _INTERNAL_FRAMES: Final = frozenset(
     }
 )
 
+_PROCESS_ID: int = os.getpid()
+
+_BUILTIN_LEVEL_PRIORITY: Final[dict[str, int]] = {
+    "TRACE": 5,
+    "DEBUG": 10,
+    "INFO": 20,
+    "NOTICE": 25,
+    "SUCCESS": 30,
+    "WARNING": 40,
+    "ERROR": 50,
+    "FAIL": 55,
+    "CRITICAL": 60,
+    "FATAL": 70,
+}
+
 # Loggers owning background (`enqueue=True`) sinks, mapped to the pid that
 # created them. A single interpreter-shutdown hook drains them while the
 # interpreter is still alive: dropping a live worker during finalization can
@@ -110,10 +125,16 @@ def _drain_enqueue_loggers() -> None:
             pass
 
 
+def _after_fork_child() -> None:
+    global _PROCESS_ID
+    _PROCESS_ID = os.getpid()
+    _enqueue_registry.clear()
+
+
 atexit.register(_drain_enqueue_loggers)
 
 if hasattr(os, "register_at_fork"):  # Unix only; absent on Windows
-    os.register_at_fork(after_in_child=_enqueue_registry.clear)
+    os.register_at_fork(after_in_child=_after_fork_child)
 
 
 def _is_async_callable(obj: object) -> bool:
@@ -423,6 +444,7 @@ class Level:
 
 
 _EMPTY_CONTEXT: Final[dict[str, object]] = {}
+_EMPTY_STR_MAP: Final[dict[str, str]] = {}
 
 
 def _current_context() -> dict[str, object]:
@@ -562,7 +584,10 @@ class Logger:
             tuple[asyncio.AbstractEventLoop, bool, bool, threading.Thread | None],
         ] = {}
         self._async_lock = threading.Lock()
-        self._sink_configs: dict[int, tuple[object, dict[str, Any]]] = sink_configs or {}
+        self._sink_configs: dict[int, tuple[object, dict[str, Any]]] = (
+            sink_configs if sink_configs is not None else {}
+        )
+        self._level_sink_ids: set[int] = set()
 
     def add(
         self,
@@ -882,7 +907,10 @@ class Logger:
         if enqueue or _async_meta is not None:
             # Ensure background queues and async sinks are drained during
             # interpreter shutdown even if the application never calls complete().
-            _enqueue_registry[self] = os.getpid()
+            _enqueue_registry[self] = _PROCESS_ID
+
+        if getattr(reinstall_sink, "_logly_captures_level", False):
+            self._level_sink_ids.add(sink_id)
 
         # Store sink config for reinstall
         self._sink_configs[sink_id] = (
@@ -953,10 +981,12 @@ class Logger:
         with self._async_lock:
             if handler_id is None:
                 self._sink_configs.clear()
+                self._level_sink_ids.clear()
                 removed_async = list(self._async_sinks.values())
                 self._async_sinks.clear()
             else:
                 self._sink_configs.pop(handler_id, None)
+                self._level_sink_ids.discard(handler_id)
                 meta = self._async_sinks.pop(handler_id, None)
                 if meta is not None:
                     removed_async.append(meta)
@@ -1420,6 +1450,7 @@ class Logger:
         """
         if handler_id is not None:
             config = self._sink_configs.pop(handler_id, None)
+            self._level_sink_ids.discard(handler_id)
             try:
                 self._native.remove(handler_id)
             except Exception:
@@ -1431,6 +1462,7 @@ class Logger:
             all_configs = dict(self._sink_configs)
             self._native.remove()
             self._sink_configs.clear()
+            self._level_sink_ids.clear()
             for _old_id, (sink, kwargs) in all_configs.items():
                 self.add(sink, **kwargs)  # type: ignore[arg-type]
 
@@ -1534,49 +1566,53 @@ class Logger:
         # message rendering, frame inspection, or any FFI crossing.
         if self._name in self._disabled:
             return None
-        level_name = resolve_level_name(str(level)) if isinstance(level, int) else str(level)
-        level_no = level if isinstance(level, int) else inspect_level(level_name)[1]
+        if isinstance(level, int):
+            level_name = resolve_level_name(str(level))
+            level_no = level
+        else:
+            level_name = level if isinstance(level, str) else str(level)
+            cached_no = _BUILTIN_LEVEL_PRIORITY.get(level_name)
+            level_no = cached_no if cached_no is not None else inspect_level(level_name)[1]
+        opts = self._options
         min_level = self._native.min_level()
         if min_level is None:
-            if not self._options.record:
+            if not opts.record:
                 return None
         elif level_no < min_level:
             return None
 
         template_type: Any = _TemplateString
-        if (
-            template_type is not None
-            and isinstance(message, template_type)
-            and not self._options.raw
-        ):
+        if template_type is not None and isinstance(message, template_type) and not opts.raw:
             if args or kwargs:
                 raise ValueError(
                     "template string messages cannot be combined with format arguments"
                 )
             rendered = _render_template_string(message)
         else:
-            message_str = str(message)
-            if self._options.raw:
+            message_str = message if isinstance(message, str) else str(message)
+            if opts.raw:
                 rendered = message_str
             else:
                 # Only build the `{record}` template variable when the message
                 # can actually reference it; the frame walk below is skipped
                 # otherwise.
-                if self._options.record and "record" in message_str:
-                    frame = inspect.currentframe()
+                if opts.record and "record" in message_str:
                     caller_file: str | None = None
                     caller_line: int | None = None
                     caller_func: str | None = None
                     caller_module: str | None = None
-                    if frame is not None and frame.f_back is not None:
-                        caller = frame.f_back
-                        if caller is not None:
-                            caller_file = caller.f_code.co_filename
-                            caller_line = caller.f_lineno
-                            caller_func = caller.f_code.co_name
-                            caller_module = caller.f_code.co_filename
-                            if caller_module:
-                                caller_module = os.path.splitext(os.path.basename(caller_module))[0]
+                    caller: types.FrameType | None = None
+                    try:
+                        caller = sys._getframe(1)
+                        caller_file = caller.f_code.co_filename
+                        caller_line = caller.f_lineno
+                        caller_func = caller.f_code.co_name
+                        if caller_file:
+                            caller_module = os.path.splitext(os.path.basename(caller_file))[0]
+                    except ValueError:
+                        pass
+                    finally:
+                        del caller
 
                     record_sub = {
                         "message": message_str,
@@ -1597,17 +1633,17 @@ class Logger:
                             message_str,
                             args if args else None,
                             effective_kwargs if effective_kwargs else None,
-                            lazy=self._options.lazy,
+                            lazy=opts.lazy,
                         )
                     except UnicodeEncodeError:
                         sanitized_msg = message_str.encode("utf-8", "replace").decode("utf-8")
                         resolved_args = (
-                            tuple(a() if (self._options.lazy and callable(a)) else a for a in args)
+                            tuple(a() if (opts.lazy and callable(a)) else a for a in args)
                             if args
                             else ()
                         )
                         resolved_kw = {
-                            k: (v() if (self._options.lazy and callable(v)) else v)
+                            k: (v() if (opts.lazy and callable(v)) else v)
                             for k, v in effective_kwargs.items()
                         }
                         rendered = sanitized_msg.format(*resolved_args, **resolved_kw)
@@ -1618,14 +1654,17 @@ class Logger:
                     # so literal braces in plain messages stay untouched.
                     rendered = message_str
 
+        ctx = _context.get()
         if self._bound:
-            extra_map: dict[str, object] = {**self._bound, **_current_context()}
+            extra_map: dict[str, object] = {**self._bound, **ctx} if ctx else self._bound
+        elif ctx:
+            extra_map = dict(ctx)
         else:
-            extra_map = _current_context()
+            extra_map = _EMPTY_CONTEXT
 
         exc_text: str | None = None
         exc_tuple: tuple[object, object, str] | None = None
-        exc_opt: BaseException | bool | None = self._options.exception
+        exc_opt: BaseException | bool | None = opts.exception
         # opt(exception=True) captures the currently handled exception.
         # When no exception is active, no exception text is attached
         # (instead of emitting a literal "exception=True" placeholder).
@@ -1642,18 +1681,18 @@ class Logger:
                 tb_text = "".join(
                     traceback.format_exception(type(exc_opt), exc_opt, exc_opt.__traceback__)
                 )
-                if self._patchers or self._options.record:
+                if self._patchers or opts.record:
                     exc_tuple = (type(exc_opt), exc_opt, tb_text)
-                if self._options.backtrace:
+                if opts.backtrace:
                     exc_text = tb_text
                 else:
                     exc_text = format_exception_text(exc_opt, False)
-                if self._options.diagnose and exc_opt.__traceback__ is not None:
+                if opts.diagnose and exc_opt.__traceback__ is not None:
                     diag = _diagnose_suffix(exc_opt)
                     if diag:
                         exc_text = f"{exc_text.rstrip()}\n{diag}" if exc_text else diag
             else:
-                exc_text = format_exception_text(exc_opt, self._options.backtrace)
+                exc_text = format_exception_text(exc_opt, opts.backtrace)
                 # Guard against the legacy native placeholder for bare `True`
                 # (no active exception). It carries no traceback and must never
                 # be appended to the dispatched message.
@@ -1665,13 +1704,13 @@ class Logger:
         func_val: str | None = None
         module_val: str | None = None
 
-        if self._options.capture:
-            frame = inspect.currentframe()
-            if frame is not None:
-                cap_frame: types.FrameType | None = frame.f_back
+        if opts.capture:
+            cap_frame: types.FrameType | None = None
+            try:
+                cap_frame = sys._getframe(1)
                 while cap_frame is not None and cap_frame.f_code.co_name in _INTERNAL_FRAMES:
                     cap_frame = cap_frame.f_back
-                for _ in range(self._options.depth):
+                for _ in range(opts.depth):
                     if cap_frame is not None:
                         cap_frame = cap_frame.f_back
                 if cap_frame is not None:
@@ -1680,12 +1719,16 @@ class Logger:
                     func_val = cap_frame.f_code.co_name
                     if file_val:
                         module_val = os.path.splitext(os.path.basename(file_val))[0]
+            except ValueError:
+                pass
+            finally:
+                del cap_frame
 
         # Capture thread/process identity once and reuse for both the
         # returned record dict and the native dispatch below.
         thread_name = threading.current_thread().name
-        process_id = os.getpid()
-        if self._patchers or self._options.record:
+        process_id = _PROCESS_ID
+        if self._patchers or opts.record:
             record_dict: dict[str, object] = {
                 "message": rendered,
                 "level": level_name,
@@ -1785,15 +1828,14 @@ class Logger:
                     rendered = f"{rendered}\n{exc_clean}" if rendered else exc_clean
 
         # Convert extra values to strings for Rust-side storage
-        extra_str_map: dict[str, str] = {k: str(v) for k, v in extra_map.items()}
+        extra_str_map: dict[str, str] = (
+            {k: str(v) for k, v in extra_map.items()} if extra_map else _EMPTY_STR_MAP
+        )
 
         # The numeric level is consumed only by stdlib-handler sinks via
-        # thread-local state; skip the registry lookup when no such sink
-        # is installed.
-        if any(
-            getattr(sink, "_logly_captures_level", False) for sink, _ in self._sink_configs.values()
-        ):
-            _logly_level_tls.level = inspect_level(level_name)[1]
+        # thread-local state; skip the TLS write when no such sink is installed.
+        if self._level_sink_ids:
+            _logly_level_tls.level = level_no
 
         try:
             self._native.log_structured(
@@ -1808,7 +1850,7 @@ class Logger:
                 process_id=process_id,
                 extra=extra_str_map,
                 exception=exc_text,
-                colors=self._options.colors,
+                colors=opts.colors,
             )
         except UnicodeEncodeError:
 
@@ -1827,10 +1869,10 @@ class Logger:
                 process_id=process_id,
                 extra={_clean(k): _clean(v) for k, v in extra_str_map.items()},
                 exception=_clean(exc_text) if exc_text is not None else None,
-                colors=self._options.colors,
+                colors=opts.colors,
             )
 
-        if self._options.record:
+        if opts.record:
             return record_dict
         return None
 
@@ -2010,7 +2052,7 @@ class Logger:
 
         Returns:
             A new Logger with the same native engine, name, bound context,
-            patchers, options, and sink configs.
+            patchers, options, and shared sink/activation state.
         """
         clone = type(self)(
             self._native,
@@ -2018,10 +2060,11 @@ class Logger:
             bound=self._bound,
             patchers=self._patchers,
             options=self._options,
-            sink_configs=dict(self._sink_configs),
+            sink_configs=self._sink_configs,
         )
         clone._start_time = self._start_time
-        clone._disabled = set(self._disabled)
+        clone._disabled = self._disabled
+        clone._level_sink_ids = self._level_sink_ids
         clone._async_futures = self._async_futures
         clone._async_sinks = self._async_sinks
         clone._async_lock = self._async_lock
@@ -2056,6 +2099,11 @@ class Logger:
         )
         clone._start_time = self._start_time
         clone._disabled = set(self._disabled)
+        clone._level_sink_ids = {
+            sid
+            for sid, (sink, _cfg) in clone._sink_configs.items()
+            if getattr(sink, "_logly_captures_level", False)
+        }
         memo[id(self)] = clone
         return clone
 

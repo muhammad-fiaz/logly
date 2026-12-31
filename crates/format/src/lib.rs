@@ -109,6 +109,7 @@ pub trait Formatter: Send + Sync {
 pub struct TemplateFormatter {
     template: String,
     timestamp_format: String,
+    timestamp_strftime: String,
 }
 
 impl TemplateFormatter {
@@ -120,6 +121,7 @@ impl TemplateFormatter {
         Self {
             template: template.into(),
             timestamp_format: String::from("%Y-%m-%d %H:%M:%S"),
+            timestamp_strftime: String::from("%Y-%m-%d %H:%M:%S"),
         }
     }
 
@@ -130,7 +132,9 @@ impl TemplateFormatter {
     /// full token reference.
     #[must_use]
     pub fn with_timestamp_format(mut self, format: impl Into<String>) -> Self {
-        self.timestamp_format = format.into();
+        let raw = format.into();
+        self.timestamp_strftime = convert_time_tokens(&raw);
+        self.timestamp_format = raw;
         self
     }
 }
@@ -243,9 +247,13 @@ fn resolve_token<'a>(
     name: &'a str,
     record: &'a LogRecord,
     timestamp_format: &'a str,
+    timestamp_strftime: Option<&'a str>,
 ) -> Option<String> {
     match name {
-        "time" => Some(format_timestamp(record, timestamp_format)),
+        "time" => Some(match timestamp_strftime {
+            Some(strftime) => format_timestamp_strftime(record, strftime, timestamp_format),
+            None => format_timestamp(record, timestamp_format),
+        }),
         "level" => Some(record.level.name().to_owned()),
         "level_no" => Some(record.level.priority().to_string()),
         "level_icon" => Some(record.level.icon().unwrap_or("").to_owned()),
@@ -342,8 +350,13 @@ fn resolve_token<'a>(
 ///
 /// Supports escaped braces: `{{` produces a literal `{`, and `}}` produces a
 /// literal `}`. Unknown tokens are preserved as-is (e.g., `{unknown}`).
-fn format_template(template: &str, record: &LogRecord, timestamp_format: &str) -> String {
-    format_template_inner(template, record, timestamp_format, None)
+fn format_template(
+    template: &str,
+    record: &LogRecord,
+    timestamp_format: &str,
+    timestamp_strftime: &str,
+) -> String {
+    format_template_inner(template, record, timestamp_format, timestamp_strftime, None)
 }
 
 /// Formats the template while applying markup only to literal template spans
@@ -356,6 +369,7 @@ fn format_template_inner(
     template: &str,
     record: &LogRecord,
     timestamp_format: &str,
+    timestamp_strftime: &str,
     style_colorize: Option<bool>,
 ) -> String {
     let mut result = String::with_capacity(template.len());
@@ -416,13 +430,13 @@ fn format_template_inner(
             }
 
             // Resolve token value
-            let ts_fmt = if token == "time" && !spec.is_empty() {
-                &spec
+            let (ts_fmt, ts_strftime) = if token == "time" && !spec.is_empty() {
+                (spec.as_str(), None)
             } else {
-                timestamp_format
+                (timestamp_format, Some(timestamp_strftime))
             };
-            let mut value =
-                resolve_token(&token, record, ts_fmt).unwrap_or_else(|| format!("{{{token}}}"));
+            let mut value = resolve_token(&token, record, ts_fmt, ts_strftime)
+                .unwrap_or_else(|| format!("{{{token}}}"));
 
             // Interpret markup inside `{message}` only when explicitly opted in.
             if token == "message"
@@ -481,7 +495,12 @@ impl TemplateFormatter {
 
 impl Formatter for TemplateFormatter {
     fn format(&self, record: &LogRecord) -> LoglyResult<String> {
-        let mut output = format_template(&self.template, record, &self.timestamp_format);
+        let mut output = format_template(
+            &self.template,
+            record,
+            &self.timestamp_format,
+            &self.timestamp_strftime,
+        );
         self.append_exception(record, &mut output);
         Ok(output)
     }
@@ -491,6 +510,7 @@ impl Formatter for TemplateFormatter {
             &self.template,
             record,
             &self.timestamp_format,
+            &self.timestamp_strftime,
             Some(colorize),
         );
         if colorize && !self.template.contains('<') {
@@ -615,6 +635,27 @@ pub fn convert_time_tokens(format: &str) -> String {
     result
 }
 
+/// Formats a timestamp using a pre-converted strftime format string.
+fn format_timestamp_strftime(record: &LogRecord, strftime_fmt: &str, original_fmt: &str) -> String {
+    let duration = record
+        .timestamp
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = duration.as_secs().cast_signed();
+    let nsecs = duration.subsec_nanos();
+    let dt: DateTime<Local> = DateTime::from_timestamp(secs, nsecs)
+        .unwrap_or_default()
+        .into();
+    let mut rendered = String::new();
+    if std::fmt::Write::write_fmt(&mut rendered, format_args!("{}", dt.format(strftime_fmt)))
+        .is_ok()
+    {
+        rendered
+    } else {
+        original_fmt.to_owned()
+    }
+}
+
 /// Formats a timestamp using the given format string.
 ///
 /// Supports both brace-style tokens (`YYYY`, `MM`, `DD`, etc.) and
@@ -638,24 +679,8 @@ pub fn convert_time_tokens(format: &str) -> String {
 /// ```
 #[must_use]
 pub fn format_timestamp(record: &LogRecord, format: &str) -> String {
-    let duration = record
-        .timestamp
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs().cast_signed();
-    let nsecs = duration.subsec_nanos();
-    let dt: DateTime<Local> = DateTime::from_timestamp(secs, nsecs)
-        .unwrap_or_default()
-        .into();
     let strftime_fmt = convert_time_tokens(format);
-    let mut rendered = String::new();
-    if std::fmt::Write::write_fmt(&mut rendered, format_args!("{}", dt.format(&strftime_fmt)))
-        .is_ok()
-    {
-        rendered
-    } else {
-        format.to_owned()
-    }
+    format_timestamp_strftime(record, &strftime_fmt, format)
 }
 
 /// Minimal JSON formatter for structured sinks.
@@ -760,10 +785,11 @@ impl Default for JsonFormatter {
 
 impl Formatter for JsonFormatter {
     fn format(&self, record: &LogRecord) -> LoglyResult<String> {
+        const JSON_TIMESTAMP_FMT: &str = "%Y-%m-%dT%H:%M:%S%.3f%z";
         let esc = |s: &str| escape_json_with_ascii(s, self.ensure_ascii);
         let mut fields: Vec<(String, String)> = Vec::with_capacity(12);
 
-        let timestamp = format_timestamp(record, "%Y-%m-%dT%H:%M:%S%.3f%z");
+        let timestamp = format_timestamp_strftime(record, JSON_TIMESTAMP_FMT, JSON_TIMESTAMP_FMT);
         fields.push(("time".to_owned(), esc(&timestamp)));
         fields.push(("level".to_owned(), esc(record.level.name())));
         fields.push(("message".to_owned(), esc(&record.message)));

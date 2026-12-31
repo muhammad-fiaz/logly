@@ -1267,17 +1267,6 @@ pub fn strip_rich_tags(text: &str) -> String {
     result
 }
 
-/// Detects whether a file descriptor is a terminal (TTY).
-///
-/// Returns `None` if detection is not possible (e.g., on Windows without
-/// the right API, or when the file descriptor is invalid).
-#[must_use]
-pub fn is_terminal(_fd: i32) -> bool {
-    // On Unix, we would check isatty(). For portability, we use a simple heuristic.
-    // In practice, the Python side should pass the colorize flag explicitly.
-    false
-}
-
 fn parse_rgb(value: &str) -> Option<(u8, u8, u8)> {
     if let Some(hex) = value.strip_prefix('#') {
         return parse_hex(hex);
