@@ -315,7 +315,7 @@ fn resolve_bg_color(spec: &str) -> Option<String> {
         }
         return Some(fg_to_bg(inner).map_or_else(
             || {
-                resolve_color_code(inner)
+                resolve_color_code_single(inner)
                     .strip_prefix("38;")
                     .map_or_else(String::new, |code| format!("48;{code}"))
             },
@@ -340,7 +340,7 @@ fn resolve_bg_color(spec: &str) -> Option<String> {
         }
         return Some(fg_to_bg(inner).map_or_else(
             || {
-                resolve_color_code(inner)
+                resolve_color_code_single(inner)
                     .strip_prefix("38;")
                     .map_or_else(String::new, |code| format!("48;{code}"))
             },
@@ -413,7 +413,7 @@ fn resolve_fg_color(spec: &str) -> Option<String> {
         {
             return Some(format!("38;2;{r};{g};{b}"));
         }
-        return resolve_color_code(inner).into();
+        return Some(resolve_color_code_single(inner));
     }
 
     // 256-color: color(208) or fg(208)
@@ -1287,7 +1287,7 @@ fn parse_rgb(value: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn parse_hex(hex: &str) -> Option<(u8, u8, u8)> {
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -2080,5 +2080,21 @@ mod tests {
         assert_eq!(parse_rich_markup(plain, true), plain);
         assert_eq!(parse_rich_markup(plain, false), plain);
         assert_eq!(strip_rich_tags(plain), plain);
+    }
+
+    #[test]
+    fn multibyte_hex_does_not_panic() {
+        assert_eq!(parse_hex("aééb"), None);
+        assert_eq!(resolve_color_code("#aééb"), "");
+        assert_eq!(colorize("hi", "#aééb", true), "hi");
+        assert_eq!(parse_rich_markup("<#aééb>hi</>", true), "hi\x1b[0m");
+    }
+
+    #[test]
+    fn deeply_nested_prefix_tags_do_not_overflow_stack() {
+        for prefix in ["bg ", "fg ", "on "] {
+            let input = format!("<{}red>", prefix.repeat(10_000));
+            let _ = parse_rich_markup(&input, true);
+        }
     }
 }
