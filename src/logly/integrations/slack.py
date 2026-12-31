@@ -67,7 +67,11 @@ class SlackHandler:
         if not self.webhook_url:
             return
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         payload: dict[str, Any] = {
             "text": strip_ansi(message.rstrip("\n")),
@@ -87,12 +91,15 @@ class SlackHandler:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=self.timeout
-            ) as response:  # pragma: no cover
+            with (
+                suppress_logly_recursion(),
+                urllib.request.urlopen(
+                    request, timeout=self.timeout
+                ) as response,  # pragma: no cover
+            ):
                 response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            report_error("SlackHandler", RuntimeError(type(exc).__name__))
 
     def flush(self) -> None:
         """No-op for Slack handler."""

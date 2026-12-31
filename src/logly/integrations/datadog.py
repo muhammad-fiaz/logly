@@ -18,9 +18,12 @@ Install with::
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from collections.abc import Mapping
 from typing import Any
+
+_SITE_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 
 __all__ = ["DatadogSink"]
 
@@ -87,6 +90,8 @@ class DatadogSink:
         """
         if not api_key:
             raise ValueError("A Datadog API key is required for the Datadog handler.")
+        if not site or not _SITE_RE.match(site):
+            raise ValueError(f"Invalid Datadog site domain: {site!r}")
         self._api_key = api_key
         self._host = host
         self._source = source or "python"
@@ -185,7 +190,13 @@ class DatadogSink:
         Args:
             log_data: Log payload dictionary.
         """
-        payload = json.dumps(log_data).encode("utf-8")
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            report_error,
+            suppress_logly_recursion,
+        )
+
+        payload = json.dumps(log_data, default=json_default).encode("utf-8")
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "DD-API-KEY": self._api_key,
@@ -198,12 +209,16 @@ class DatadogSink:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=self._timeout
-            ) as response:  # pragma: no cover
+            with (
+                suppress_logly_recursion(),
+                urllib.request.urlopen(
+                    request, timeout=self._timeout
+                ) as response,  # pragma: no cover
+            ):
                 response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            err_msg = str(exc).replace(self._api_key, "***")
+            report_error("DatadogSink", RuntimeError(err_msg))
 
     def flush(self) -> None:
         """No-op for Datadog sink."""

@@ -9,16 +9,10 @@ Python standard library.
 Install with::
 
     # Option 1: uv (recommended)
-    uv add logly[seq]
+    uv add logly
 
     # Option 2: pip
-    pip install "logly[seq]"
-
-    # Option 3: uv without extras
-    uv add seq
-
-    # Option 4: pip without extras
-    pip install seq
+    pip install logly
 """
 
 from __future__ import annotations
@@ -123,7 +117,7 @@ class SeqSink:
 
         event: dict[str, Any] = {
             "EventType": severity,
-            "MessageTemplate": msg,
+            "@m": msg,
             "@t": timestamp,
             "@l": severity,
         }
@@ -164,8 +158,15 @@ class SeqSink:
         Args:
             event: Event payload dictionary.
         """
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            redact_url,
+            report_error,
+            suppress_logly_recursion,
+        )
+
         url = f"{self._server_url}/api/events/raw"
-        payload = json.dumps(event).encode("utf-8")
+        payload = json.dumps(event, default=json_default).encode("utf-8")
 
         headers: dict[str, str] = {
             "Content-Type": "application/json",
@@ -180,12 +181,18 @@ class SeqSink:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=self._timeout
-            ) as response:  # pragma: no cover
+            with (
+                suppress_logly_recursion(),
+                urllib.request.urlopen(
+                    request, timeout=self._timeout
+                ) as response,  # pragma: no cover
+            ):
                 response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            err_msg = str(exc)
+            if self._api_key:
+                err_msg = err_msg.replace(self._api_key, "***")
+            report_error("SeqSink", RuntimeError(f"{redact_url(url)}: {err_msg}"))
 
     def flush(self) -> None:
         """No-op for Seq sink."""

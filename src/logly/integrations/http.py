@@ -60,14 +60,23 @@ class HttpHandler:
         Args:
             message: The formatted log message to send.
         """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            redact_url,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
-        body: str | bytes
+        body: bytes | None
         headers: dict[str, str]
 
         clean = strip_ansi(message.rstrip("\n"))
-        if self.format == "json":
-            body = json.dumps({"message": clean}).encode("utf-8")
+        if self.method == "GET":
+            body = None
+            headers = dict(self.headers)
+        elif self.format == "json":
+            body = json.dumps({"message": clean}, default=json_default).encode("utf-8")
             headers = {"Content-Type": "application/json", **self.headers}
         else:
             body = clean.encode("utf-8")
@@ -80,12 +89,17 @@ class HttpHandler:
             method=self.method,
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=self.timeout
-            ) as response:  # pragma: no cover
+            with (
+                suppress_logly_recursion(),
+                urllib.request.urlopen(
+                    request, timeout=self.timeout
+                ) as response,  # pragma: no cover
+            ):
                 response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            report_error(
+                "HttpHandler", RuntimeError(f"{redact_url(self.url)}: {type(exc).__name__}")
+            )
 
     def flush(self) -> None:
         """No-op for HTTP handler."""

@@ -125,8 +125,14 @@ def test_graylog_uses_real_level() -> None:
 
     sink = GraylogSink(host="127.0.0.1", port=12201, protocol="udp", graylog_version="1.0")
     sink._socket = fake_sock
-    for lvl, msg in _AMBIGUOUS_CASES:
-        _run_sink(sink, lvl, msg)
+    lg = Logger()
+    sid = lg.add(sink, level="TRACE", format="{message}")
+    try:
+        for lvl, msg in _AMBIGUOUS_CASES:
+            lg.log(lvl, msg)
+        lg.complete()
+    finally:
+        lg.remove(sid)
 
     assert [e["level"] for e in events] == [6, 6, 4]
 
@@ -142,9 +148,14 @@ def test_logstash_uses_real_level_and_custom_level() -> None:
     lg.level("LS_CUSTOM", no=35)
     sink = LogstashSink(host="127.0.0.1", port=5959, protocol="udp")
     sink._socket = fake_sock
-    for lvl, msg in _AMBIGUOUS_CASES:
-        _run_sink(sink, lvl, msg)
-    _run_sink(sink, "LS_CUSTOM", "0 errors")
+    sid = lg.add(sink, level="TRACE", format="{message}")
+    try:
+        for lvl, msg in _AMBIGUOUS_CASES:
+            lg.log(lvl, msg)
+        lg.log("LS_CUSTOM", "0 errors")
+        lg.complete()
+    finally:
+        lg.remove(sid)
 
     assert [e["level"] for e in events] == ["INFO", "INFO", "WARNING", "LS_CUSTOM"]
 

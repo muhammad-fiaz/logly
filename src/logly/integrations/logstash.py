@@ -8,23 +8,17 @@ No extra dependencies required - uses only the Python standard library.
 Install with::
 
     # Option 1: uv (recommended)
-    uv add logly[logstash]
+    uv add logly
 
     # Option 2: pip
-    pip install "logly[logstash]"
-
-    # Option 3: uv without extras
-    uv add logstash
-
-    # Option 4: pip without extras
-    pip install logstash
+    pip install logly
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import socket
-import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -102,6 +96,8 @@ class LogstashSink:
         self.key_prefix = key_prefix
         self.timeout = timeout
         self._socket: socket.socket | None = None
+        self._sockaddr: tuple[Any, ...] | None = None
+        self._logly_close_on_remove = True
 
     def _get_socket(self) -> socket.socket:
         """Get or create the socket connection.
@@ -110,15 +106,27 @@ class LogstashSink:
             A connected socket instance.
         """
         if self._socket is None:
-            sock_type = socket.SOCK_STREAM if self.protocol == "tcp" else socket.SOCK_DGRAM
-            self._socket = socket.socket(socket.AF_INET, sock_type)
-            self._socket.settimeout(self.timeout)
             if self.protocol == "tcp":
-                self._socket.connect((self.host, self.port))
+                self._socket = socket.create_connection(
+                    (self.host, self.port), timeout=self.timeout
+                )
+            else:
+                infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_DGRAM)
+                family, socktype, proto, _canon, sockaddr = infos[0]
+                sock = socket.socket(family, socktype, proto)
+                sock.settimeout(self.timeout)
+                self._socket = sock
+                self._sockaddr = sockaddr
         return self._socket
 
     def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
-        from logly.integrations._utils import level_from_record, strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            level_from_record,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
         if record is not None:
@@ -126,8 +134,10 @@ class LogstashSink:
             level = "DEBUG" if level_name == "TRACE" else level_name
         else:
             level = self._detect_level(msg)
+        now = datetime.datetime.now(tz=datetime.timezone.utc)
+        timestamp = f"{now.strftime('%Y-%m-%dT%H:%M:%S')}.{now.microsecond // 1000:03d}Z"
         event: dict[str, Any] = {
-            "@timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime()) + "000Z",
+            "@timestamp": timestamp,
             "@version": "1",
             "message": msg,
             "level": level,
@@ -145,18 +155,21 @@ class LogstashSink:
                 prefixed[f"{self.key_prefix}{key}"] = value
             event = prefixed
 
-        payload = json.dumps(event, default=str)
+        payload = json.dumps(event, default=json_default)
 
         try:
-            if self.protocol == "tcp":
-                data = (payload + "\n").encode("utf-8")
-                sock = self._get_socket()
-                sock.sendall(data)  # pragma: no cover
-            else:
-                data = payload.encode("utf-8")
-                sock = self._get_socket()
-                sock.sendto(data, (self.host, self.port))  # pragma: no cover
-        except Exception:
+            with suppress_logly_recursion():
+                if self.protocol == "tcp":
+                    data = (payload + "\n").encode("utf-8")
+                    sock = self._get_socket()
+                    sock.sendall(data)  # pragma: no cover
+                else:
+                    data = payload.encode("utf-8")
+                    sock = self._get_socket()
+                    dest = self._sockaddr or (self.host, self.port)
+                    sock.sendto(data, dest)  # pragma: no cover
+        except Exception as exc:
+            report_error("LogstashSink", exc)
             self.close()
 
     def write(self, message: str) -> None:
