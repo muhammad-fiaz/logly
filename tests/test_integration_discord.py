@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
 import urllib.request
+from typing import Any, Literal
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from logly.integrations.discord import DiscordHandler
 
@@ -114,3 +118,35 @@ class TestDiscordHandlerClose:
     def test_close_noop(self) -> None:
         handler = DiscordHandler("https://discord.com/api/webhooks/123/abc")
         handler.close()
+
+
+def test_discord_truncates_2000_chars_and_reports_error_redacted(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payloads: list[dict[str, Any]] = []
+
+    class _Resp:
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def read(self) -> bytes:
+            return b""
+
+    def _fake_open(req: urllib.request.Request, timeout: float = 10.0) -> _Resp:
+        assert isinstance(req.data, bytes)
+        payloads.append(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+
+    handler = DiscordHandler("https://discord.invalid/api/webhooks/1/SECRET_TOKEN")
+    with patch("urllib.request.urlopen", side_effect=_fake_open):
+        handler.write("x" * 2500)
+    assert len(payloads[0]["content"]) == 2000
+
+    with patch("urllib.request.urlopen", side_effect=OSError("network down SECRET_TOKEN")):
+        handler.write("fail")
+    err = capsys.readouterr().err
+    assert "DiscordHandler" in err
+    assert "SECRET_TOKEN" not in err

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -126,3 +128,39 @@ class TestKafkaHandlerClose:
                 handler = KafkaHandler()
                 handler.close()
                 mock_producer.flush.assert_called_once_with(timeout=5.0)
+
+
+def test_kafka_uses_configured_timeout_and_delivery_callback(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    producers: list[Any] = []
+
+    class _Producer:
+        def __init__(self, _conf: dict[str, Any]) -> None:
+            self.last_flush: float | None = None
+            self.callback: Any = None
+            producers.append(self)
+
+        def produce(self, _topic: str, value: bytes, on_delivery: Any = None) -> None:
+            self.callback = on_delivery
+
+        def poll(self, _t: float) -> None:
+            pass
+
+        def flush(self, timeout: float = 5.0) -> None:
+            self.last_flush = timeout
+
+    fake_ck = types.SimpleNamespace(Producer=_Producer)
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.dict(sys.modules, {"confluent_kafka": fake_ck}),
+    ):
+        from logly.integrations.kafka import KafkaHandler
+
+        handler = KafkaHandler("127.0.0.1:9092", timeout=2.5)
+        handler.write("hi")
+        assert callable(producers[0].callback)
+        producers[0].callback(RuntimeError("broker down"), None)
+        handler.flush()
+    assert producers[0].last_flush == 2.5
+    assert "KafkaHandler" in capsys.readouterr().err

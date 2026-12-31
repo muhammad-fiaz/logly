@@ -5,6 +5,9 @@ from __future__ import annotations
 import logging
 from unittest.mock import patch
 
+from logly import Logger
+from logly.integrations.propagate import PropagateHandler
+
 
 class TestPropagateHandlerInit:
     def test_init_defaults(self) -> None:
@@ -140,3 +143,26 @@ class TestPropagateHandlerEmit:
         handler = PropagateHandler()
         record = logging.LogRecord("test", logging.INFO, "", 0, "msg", (), None)
         handler.emit(record)  # should not raise
+
+
+def test_propagate_handler_routes_messages_through_write() -> None:
+    received: list[str] = []
+
+    class _CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            received.append(record.getMessage())
+
+    stdlib_logger = logging.getLogger("logly_propagate_audit")
+    stdlib_logger.handlers = [_CaptureHandler()]
+    stdlib_logger.setLevel(logging.DEBUG)
+    stdlib_logger.propagate = False
+    try:
+        lg = Logger()
+        lg.add(PropagateHandler(name="logly_propagate_audit"), format="{level} | {message}")
+        lg.info("hello propagate")
+        lg.complete()
+        lg.remove()
+    finally:
+        stdlib_logger.handlers.clear()
+
+    assert received == ["INFO | hello propagate"]

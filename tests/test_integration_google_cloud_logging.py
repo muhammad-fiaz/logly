@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -97,3 +99,49 @@ class TestGoogleCloudLoggingSinkClose:
         sink._client = mock_client
         sink.close()
         mock_client.close.assert_called_once()
+
+
+def test_google_cloud_logging_passes_resource_and_reports_close_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    captured: list[dict[str, Any]] = []
+
+    class _GCLLogger:
+        def log_struct(self, data: dict[str, Any], **kw: Any) -> None:
+            captured.append({"data": data, **kw})
+
+    class _GCLClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def logger(self, _name: str) -> _GCLLogger:
+            return _GCLLogger()
+
+        def close(self) -> None:
+            raise RuntimeError("close boom")
+
+    fake_res = object()
+    fake_gcl = types.SimpleNamespace(Client=_GCLClient)
+    fake_cloud = types.SimpleNamespace(logging=fake_gcl)
+    fake_google = types.SimpleNamespace(cloud=fake_cloud)
+
+    from logly.integrations import google_cloud_logging as gcl_mod
+
+    with (
+        patch.object(gcl_mod, "_has_google_cloud_logging", True),
+        patch.dict(
+            sys.modules,
+            {
+                "google": fake_google,
+                "google.cloud": fake_cloud,
+                "google.cloud.logging": fake_gcl,
+            },
+        ),
+    ):
+        sink = gcl_mod.GoogleCloudLoggingSink(project_id="demo", resource=fake_res)
+        sink.write_record("hi", {"level": "INFO", "extra": {"env": "prod"}})
+        sink.close()
+
+    assert captured[0]["resource"] is fake_res
+    assert captured[0]["data"]["env"] == "prod"
+    assert "GoogleCloudLoggingSink" in capsys.readouterr().err

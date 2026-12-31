@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -99,3 +102,32 @@ class TestDjangoMiddleware:
         request = MagicMock()
         request.META = {}
         assert LoglyMiddleware._get_client_ip(request) == "unknown"
+
+
+def test_django_middleware_supports_async_view() -> None:
+    from logly import logger
+    from logly.integrations import django as django_mod
+
+    seen_ctx: list[dict[str, Any]] = []
+    captured_msgs: list[str] = []
+
+    async def _async_view(_req: Any) -> Any:
+        await asyncio.sleep(0)
+        rec = logger.opt(record=True).log("INFO", "inside async view")
+        if isinstance(rec, dict):
+            extra = rec.get("extra")
+            if isinstance(extra, dict):
+                seen_ctx.append(extra)
+        return types.SimpleNamespace(status_code=200)
+
+    req = types.SimpleNamespace(method="GET", path="/async", META={"REMOTE_ADDR": "127.0.0.1"})
+    sid = logger.add(captured_msgs.append, level="INFO", format="{message}")
+    try:
+        with patch.object(django_mod, "_has_django", True):
+            mw = django_mod.LoglyMiddleware(_async_view)
+            resp = asyncio.run(mw(req))
+    finally:
+        logger.remove(sid)
+    assert resp.status_code == 200
+    assert seen_ctx and "request_id" in seen_ctx[0]
+    assert any("200" in m and "/async" in m for m in captured_msgs)

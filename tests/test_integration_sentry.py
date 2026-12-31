@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+import types
+from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -172,3 +174,69 @@ class TestSentrySinkClose:
             sink._level = "WARNING"
             sink.close()
             mock_sdk.flush.assert_called_once()
+
+
+def test_sentry_sink_prefers_highest_severity_token() -> None:
+    captured: list[tuple[str, str]] = []
+
+    class _FakeScope:
+        def __enter__(self) -> _FakeScope:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def set_level(self, level: str) -> None:
+            pass
+
+    fake_sentry = types.SimpleNamespace(
+        init=lambda **kw: None,
+        new_scope=_FakeScope,
+        capture_message=lambda msg, level="info": captured.append((level, msg)),
+        flush=lambda: None,
+    )
+    with patch.dict(sys.modules, {"sentry_sdk": fake_sentry}):
+        from logly.integrations.sentry import SentrySink
+
+        sink = SentrySink(level="WARNING")
+        sink.write("ERROR | debug info happened")
+
+    assert captured == [("error", "ERROR | debug info happened")]
+
+
+def test_sentry_sets_extra_attributes_and_reports_flush_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    extras_seen: list[tuple[str, Any]] = []
+
+    class _Scope:
+        def __enter__(self) -> _Scope:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def set_level(self, _level: str) -> None:
+            pass
+
+        def set_extra(self, key: str, value: Any) -> None:
+            extras_seen.append((key, value))
+
+    def _fail_flush() -> None:
+        raise RuntimeError("sentry flush boom")
+
+    fake_sentry = types.SimpleNamespace(
+        init=lambda **kw: None,
+        new_scope=_Scope,
+        capture_message=lambda _msg, level="info": None,
+        flush=_fail_flush,
+    )
+    with patch.dict(sys.modules, {"sentry_sdk": fake_sentry}):
+        from logly.integrations.sentry import SentrySink
+
+        sink = SentrySink(level="INFO")
+        sink.write_record("msg", {"level": "ERROR", "extra": {"user": "alice"}})
+        sink.flush()
+
+    assert ("user", "alice") in extras_seen
+    assert "SentrySink" in capsys.readouterr().err

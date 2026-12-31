@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import datetime
+import json
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from logly.integrations.logstash import LogstashSink
 
 
 class TestLogstashSinkInit:
@@ -179,3 +184,39 @@ class TestLogstashSinkFlushClose:
 
         sink = LogstashSink()
         sink.close()  # should not raise
+
+
+def test_logstash_sink_closes_socket_on_send_error() -> None:
+    from logly.integrations.logstash import LogstashSink
+
+    fake_sock = MagicMock()
+    fake_sock.sendall.side_effect = OSError("broken pipe")
+    sink = LogstashSink(protocol="tcp")
+    sink._socket = fake_sock
+    sink.write("INFO | boom")
+    fake_sock.close.assert_called_once()
+    assert sink._socket is None
+
+
+def test_logstash_timestamp_has_real_milliseconds_and_reports_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    events: list[dict[str, Any]] = []
+    fake_sock = MagicMock()
+    fake_sock.sendto.side_effect = lambda data, _addr: events.append(
+        json.loads(data.decode("utf-8"))
+    )
+
+    fixed_dt = datetime.datetime(2027, 1, 1, 12, 30, 45, 123000, tzinfo=datetime.timezone.utc)
+    sink = LogstashSink(host="127.0.0.1", port=5959, protocol="udp")
+    sink._socket = fake_sock
+    with patch("logly.integrations.logstash.datetime") as fake_dt_mod:
+        fake_dt_mod.datetime.now.return_value = fixed_dt
+        fake_dt_mod.timezone = datetime.timezone
+        sink.write("hello")
+
+    assert events[0]["@timestamp"] == "2027-01-01T12:30:45.123Z"
+
+    fake_sock.sendto.side_effect = TimeoutError("timed out")
+    sink.write("fail")
+    assert "LogstashSink" in capsys.readouterr().err

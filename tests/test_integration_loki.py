@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import urllib.request
+from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from logly.integrations.loki import LokiSink
 
 
 class TestLokiSinkInit:
@@ -109,3 +114,43 @@ class TestLokiSinkFlushClose:
 
         sink = LokiSink()
         sink.close()
+
+
+def test_loki_uses_time_ns_and_does_not_crash_logger_on_error(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    from logly import Logger
+
+    payloads: list[dict[str, Any]] = []
+
+    class _Resp:
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def read(self) -> bytes:
+            return b""
+
+    def _fake_open(req: urllib.request.Request, timeout: float = 5.0) -> _Resp:
+        assert isinstance(req.data, bytes)
+        payloads.append(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+
+    sink = LokiSink("http://127.0.0.1:3100/loki/api/v1/push?api_key=LOKI_SECRET")
+    with (
+        patch("time.time_ns", return_value=1700000000123456789),
+        patch("urllib.request.urlopen", side_effect=_fake_open),
+    ):
+        sink.write("loki msg")
+    assert payloads[0]["streams"][0]["values"][0][0] == "1700000000123456789"
+
+    lg = Logger()
+    sid = lg.add(sink, format="{message}")
+    try:
+        with patch("urllib.request.urlopen", side_effect=OSError("connection refused")):
+            lg.info("down")
+    finally:
+        lg.remove(sid)
+    assert "connection refused" in capfd.readouterr().err

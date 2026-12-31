@@ -6,6 +6,8 @@ import logging
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from logly.integrations.sqlalchemy import (
     _resolve_level,
     _SQLAlchemyHandler,
@@ -148,3 +150,19 @@ class TestSetupSqlalchemyLogging:
             mock_logging.getLogger.return_value.handlers = []
             mock_logging.WARNING = logging.WARNING
             setup_sqlalchemy_logging(echo=True)
+
+
+def test_sqlalchemy_patch_engine_reports_error(capsys: pytest.CaptureFixture[str]) -> None:
+    from logly.integrations import sqlalchemy as sa_mod
+
+    class _BadEngine:
+        @property
+        def echo(self) -> bool:
+            return False
+
+        @echo.setter
+        def echo(self, _value: bool) -> None:
+            raise RuntimeError("cannot set echo")
+
+    sa_mod.patch_engine(_BadEngine())
+    assert "sqlalchemy" in capsys.readouterr().err

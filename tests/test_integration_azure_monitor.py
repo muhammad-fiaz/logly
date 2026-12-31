@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -113,3 +115,57 @@ class TestAzureMonitorSinkClose:
         sink._provider = mock_provider
         sink.close()
         mock_provider.shutdown.assert_called_once()
+
+
+def test_optional_cloud_integrations_import_without_parent_packages() -> None:
+    import importlib
+
+    for mod_name in (
+        "logly.integrations.azure_monitor",
+        "logly.integrations.google_cloud_logging",
+    ):
+        saved = sys.modules.pop(mod_name, None)
+        try:
+            mod = importlib.import_module(mod_name)
+            assert mod is not None
+        finally:
+            if saved is not None:
+                sys.modules[mod_name] = saved
+
+
+def test_azure_monitor_uses_global_logger_provider_and_reports_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    global_provider = MagicMock()
+    global_logger = MagicMock()
+    global_provider.get_logger.return_value = global_logger
+    global_provider.force_flush.side_effect = RuntimeError("flush boom")
+
+    bare_provider_cls = MagicMock()
+
+    mods: dict[str, Any] = {
+        "azure": types.SimpleNamespace(),
+        "azure.monitor": types.SimpleNamespace(),
+        "azure.monitor.opentelemetry": types.SimpleNamespace(
+            configure_azure_monitor=lambda **_kw: None
+        ),
+        "opentelemetry": types.SimpleNamespace(),
+        "opentelemetry._logs": types.SimpleNamespace(
+            SeverityNumber=types.SimpleNamespace(INFO=9, WARN=13, ERROR=17, FATAL=21, TRACE=1),
+            get_logger_provider=lambda: global_provider,
+        ),
+        "opentelemetry.sdk": types.SimpleNamespace(),
+        "opentelemetry.sdk._logs": types.SimpleNamespace(LoggerProvider=bare_provider_cls),
+    }
+    from logly.integrations import azure_monitor as az_mod
+
+    with (
+        patch.object(az_mod, "_has_otel", True),
+        patch.object(az_mod, "_has_azure_monitor", True),
+        patch.dict(sys.modules, mods),
+    ):
+        sink = az_mod.AzureMonitorSink(connection_string="InstrumentationKey=test")
+        bare_provider_cls.assert_not_called()
+        assert sink._provider is global_provider
+        sink.flush()
+    assert "AzureMonitorSink" in capsys.readouterr().err

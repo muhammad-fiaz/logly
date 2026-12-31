@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import urllib.error
+import urllib.request
+from typing import Literal
 from unittest.mock import MagicMock, patch
+
+import pytest
+
+from logly.integrations.http import HttpHandler
 
 
 class TestHttpHandlerInit:
@@ -127,3 +134,40 @@ class TestHttpHandlerFlushClose:
 
         handler = HttpHandler()
         handler.close()  # should not raise
+
+
+def test_http_get_omits_body_and_redacts_error_url(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen_data: list[bytes | None] = []
+
+    class _Resp:
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def read(self) -> bytes:
+            return b"ok"
+
+    def _fake_open(req: urllib.request.Request, timeout: float = 5.0) -> _Resp:
+        seen_data.append(req.data)  # type: ignore[arg-type]
+        return _Resp()
+
+    handler = HttpHandler(
+        "https://example.invalid/logs?token=SUPER_SECRET",
+        method="GET",
+    )
+    with patch("urllib.request.urlopen", side_effect=_fake_open):
+        handler.write("ping")
+    assert seen_data == [None]
+
+    with patch(
+        "urllib.request.urlopen",
+        side_effect=urllib.error.URLError("failed https://example.invalid/logs?token=SUPER_SECRET"),
+    ):
+        handler.write("fail")
+    err = capsys.readouterr().err
+    assert "HttpHandler" in err
+    assert "SUPER_SECRET" not in err

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 import time
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -109,3 +111,39 @@ class TestMongoHandlerClose:
                 handler = MongoHandler()
                 handler.close()
                 mock_client.close.assert_called_once()
+
+
+def test_mongodb_sets_timeouts_and_reports_redacted_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class _Collection:
+        def insert_one(self, _doc: dict[str, Any]) -> None:
+            raise RuntimeError("auth failed MONGO_SECRET")
+
+    class _RealClient:
+        def __init__(self, _uri: str, **kw: Any) -> None:
+            seen_kwargs.append(kw)
+
+        def __getitem__(self, _name: str) -> Any:
+            return {"logs": _Collection()}
+
+        def close(self) -> None:
+            pass
+
+    fake_pm = types.SimpleNamespace(MongoClient=_RealClient)
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.dict(sys.modules, {"pymongo": fake_pm}),
+    ):
+        from logly.integrations.mongodb import MongoHandler
+
+        handler = MongoHandler("mongodb://admin:MONGO_SECRET@127.0.0.1:27017", timeout=3.0)
+        handler.write("boom")
+
+    assert seen_kwargs[0]["connectTimeoutMS"] == 3000
+    assert seen_kwargs[0]["socketTimeoutMS"] == 3000
+    err = capsys.readouterr().err
+    assert "MongoHandler" in err
+    assert "MONGO_SECRET" not in err

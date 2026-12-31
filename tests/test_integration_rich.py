@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -159,3 +160,11 @@ class TestRichHandler:
         sink.write("\x1b[32mhello\x1b[0m\n")
         mock_text_cls.from_ansi.assert_called_once_with("\x1b[32mhello\x1b[0m", no_wrap=True)
         mock_console.print.assert_called_once()
+
+
+def test_rich_sink_flush_handles_file_without_flush() -> None:
+    from logly.integrations.rich import LoglyRichSink
+
+    sink = object.__new__(LoglyRichSink)
+    sink._console = types.SimpleNamespace(file=object())
+    sink.flush()

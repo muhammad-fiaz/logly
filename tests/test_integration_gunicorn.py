@@ -95,3 +95,13 @@ class TestLoglyWorker:
                 sys.modules["gunicorn.workers.sync"] = saved
             else:
                 sys.modules.pop("gunicorn.workers.sync", None)
+
+
+def test_gunicorn_passes_format_and_deduplicates_stderr_sink() -> None:
+    from logly.integrations import gunicorn as gun_mod
+
+    with patch.object(gun_mod, "logger") as mock_logger:
+        gun_mod.setup_gunicorn_logging(level="INFO", format="{level} {message}")
+        gun_mod.setup_gunicorn_logging(level="INFO", format="{level} {message}")
+    assert mock_logger.add.call_count == 1
+    assert mock_logger.add.call_args.kwargs["format"] == "{level} {message}"

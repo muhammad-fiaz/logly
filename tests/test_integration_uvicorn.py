@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from unittest.mock import patch
 
 from logly.integrations.uvicorn import (
@@ -126,3 +127,21 @@ class TestUvicornHandler:
         with patch("logly.integrations.uvicorn.logger") as mock_logger:
             handler.emit(record)
             mock_logger.opt.assert_called_once_with(depth=1, exception=exc_info[1])
+
+
+def test_uvicorn_forwards_exc_info_and_deduplicates_stderr_sink() -> None:
+    from logly.integrations import uvicorn as uv_mod
+
+    try:
+        raise ValueError("uv boom")
+    except ValueError:
+        exc_info = sys.exc_info()
+    rec = logging.LogRecord("uvicorn.error", logging.ERROR, "", 0, "err", (), exc_info)
+    with patch.object(uv_mod, "logger") as mock_logger:
+        uv_mod._UvicornHandler().emit(rec)
+    assert mock_logger.opt.call_args.kwargs["exception"] is exc_info[1]
+
+    with patch.object(uv_mod, "logger") as mock_logger:
+        uv_mod.setup_uvicorn_logging(level="INFO")
+        uv_mod.setup_uvicorn_logging(level="INFO")
+    assert mock_logger.add.call_count == 1

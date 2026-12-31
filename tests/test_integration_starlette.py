@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import types
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -56,3 +58,45 @@ class TestLoglyMiddlewareCall:
             app.assert_awaited_once()
             assert app.await_args is not None
             assert app.await_args.args[:2] == (scope, receive)
+
+
+def test_starlette_middleware_pure_asgi_captures_metadata_and_status() -> None:
+    from logly import logger
+    from logly.integrations.starlette import LoglyMiddleware
+
+    records: list[dict[str, Any]] = []
+    captured_msgs: list[str] = []
+
+    async def _app(scope: Any, receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+
+    sid = logger.add(captured_msgs.append, level="INFO", format="{message}")
+    try:
+        with patch.dict(
+            sys.modules,
+            {"starlette.middleware.base": types.SimpleNamespace(BaseHTTPMiddleware=object)},
+        ):
+            mw = LoglyMiddleware(_app)
+            scope = {
+                "type": "http",
+                "method": "DELETE",
+                "path": "/items/1",
+                "client": ("10.0.0.2", 8080),
+                "headers": [(b"user-agent", b"starlette-test/2.0")],
+            }
+            orig_ctx = logger.contextualize
+
+            def _spy_ctx(**kw: Any) -> Any:
+                records.append(kw)
+                return orig_ctx(**kw)
+
+            with patch.object(logger, "contextualize", side_effect=_spy_ctx):
+                asyncio.run(mw(scope, AsyncMock(), AsyncMock()))
+    finally:
+        logger.remove(sid)
+
+    assert records[0]["method"] == "DELETE"
+    assert records[0]["path"] == "/items/1"
+    assert records[0]["client"] == "10.0.0.2"
+    assert records[0]["user_agent"] == "starlette-test/2.0"
+    assert any("204" in m for m in captured_msgs)
