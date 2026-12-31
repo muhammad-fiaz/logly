@@ -95,19 +95,25 @@ class NewRelicSink:
 
         newrelic.agent.initialize()  # pragma: no cover
 
+        self._license_key = license_key
         self._application = newrelic.agent.application()  # pragma: no cover
 
     def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        import datetime  # noqa: PLC0415
+
         import newrelic.agent  # noqa: PLC0415  # pragma: no cover
 
         from logly.integrations._utils import (  # noqa: PLC0415
             canonical_from_priority,
             level_from_record,
             priority_from_record,
+            report_error,
             strip_ansi,
+            suppress_logly_recursion,
         )
 
         msg = strip_ansi(message.rstrip("\n"))
+        call_kwargs: dict[str, Any] = {"application": self._application}
         if record is not None:
             level_name = level_from_record(record, msg)
             if level_name in ("NOTICE", "SUCCESS", "AUDIT"):
@@ -119,14 +125,30 @@ class NewRelicSink:
             else:
                 bucket = canonical_from_priority(priority_from_record(record, level_name))
                 severity = "DEBUG" if bucket == "TRACE" else bucket
+            extra = record.get("extra")
+            if isinstance(extra, Mapping) and extra:
+                call_kwargs["attributes"] = {str(k): str(v) for k, v in extra.items()}
+            ts = record.get("time")
+            if isinstance(ts, datetime.datetime):
+                call_kwargs["timestamp"] = ts.timestamp()
+            elif isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                call_kwargs["timestamp"] = float(ts)
         else:
             severity = self._detect_severity(msg)
 
-        newrelic.agent.record_log_event(  # pragma: no cover
-            msg,
-            level=severity,
-            application=self._application,
-        )
+        try:
+            with suppress_logly_recursion():
+                newrelic.agent.record_log_event(  # pragma: no cover
+                    msg,
+                    level=severity,
+                    **call_kwargs,
+                )
+        except Exception as exc:
+            err_msg = str(exc)
+            license_key = getattr(self, "_license_key", None)
+            if license_key:
+                err_msg = err_msg.replace(license_key, "***")
+            report_error("NewRelicSink", RuntimeError(err_msg))
 
     def write(self, message: str) -> None:
         """Send one log entry to New Relic.

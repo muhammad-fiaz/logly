@@ -121,6 +121,7 @@ class SentrySink:
             init_kwargs["release"] = release
 
         sentry_sdk.init(**init_kwargs)  # pragma: no cover
+        self._logly_close_on_remove = True
 
     def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
         try:
@@ -133,7 +134,9 @@ class SentrySink:
             detect_canonical_level,
             level_from_record,
             priority_from_record,
+            report_error,
             strip_ansi,
+            suppress_logly_recursion,
         )
 
         msg = strip_ansi(message.rstrip("\n"))
@@ -153,9 +156,20 @@ class SentrySink:
         if level_order.get(detected_level, 1) < threshold:
             return
 
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level(detected_level)
-            sentry_sdk.capture_message(msg, level=detected_level)  # pragma: no cover
+        try:
+            with suppress_logly_recursion(), sentry_sdk.new_scope() as scope:
+                scope.set_level(detected_level)
+                if record is not None:
+                    extra = record.get("extra")
+                    if isinstance(extra, Mapping) and hasattr(scope, "set_extra"):
+                        for k, v in extra.items():
+                            scope.set_extra(str(k), v)
+                    exc_text = record.get("exception")
+                    if exc_text and hasattr(scope, "set_extra"):
+                        scope.set_extra("exception", str(exc_text))
+                sentry_sdk.capture_message(msg, level=detected_level)  # pragma: no cover
+        except Exception as exc:
+            report_error("SentrySink", exc)
 
     def write(self, message: str) -> None:
         """Capture one log message as a Sentry event."""
@@ -167,12 +181,16 @@ class SentrySink:
 
     def flush(self) -> None:
         """Flush Sentry transport."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         try:
             import sentry_sdk  # pragma: no cover
 
             sentry_sdk.flush()  # pragma: no cover
         except ImportError:
             pass
+        except Exception as exc:
+            report_error("SentrySink", exc)
 
     def close(self) -> None:
         """Close Sentry client."""

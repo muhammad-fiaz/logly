@@ -3,22 +3,21 @@
 Provides ``AzureMonitorSink`` that sends log entries to Azure Monitor
 via OpenTelemetry.
 
-Requires ``opentelemetry-api``, ``opentelemetry-sdk``, and
-``azure-monitor-opentelemetry``.
+Requires ``opentelemetry-api`` and ``azure-monitor-opentelemetry``.
 
 Install with::
 
     # Option 1: uv (recommended)
-    uv add logly[azure-monitor]
+    uv add logly[azure]
 
     # Option 2: pip
-    pip install "logly[azure-monitor]"
+    pip install "logly[azure]"
 
     # Option 3: uv without extras
-    uv add opentelemetry-api opentelemetry-sdk azure-monitor-opentelemetry
+    uv add opentelemetry-api azure-monitor-opentelemetry
 
     # Option 4: pip without extras
-    pip install opentelemetry-api opentelemetry-sdk azure-monitor-opentelemetry
+    pip install opentelemetry-api azure-monitor-opentelemetry
 """
 
 from __future__ import annotations
@@ -37,13 +36,13 @@ except (ModuleNotFoundError, ValueError):  # pragma: no cover
     _has_azure_monitor = False
 
 _IMPORT_MSG = (  # pragma: no cover
-    "opentelemetry-api, opentelemetry-sdk, and azure-monitor-opentelemetry "
+    "opentelemetry-api and azure-monitor-opentelemetry "
     "are required for Logly Azure Monitor integration.\n"
     "Install with one of:\n"
-    "  uv add logly[azure-monitor]       # recommended\n"
-    "  pip install logly[azure-monitor]\n"
-    "  uv add opentelemetry-api opentelemetry-sdk azure-monitor-opentelemetry\n"
-    "  pip install opentelemetry-api opentelemetry-sdk azure-monitor-opentelemetry"
+    "  uv add logly[azure]       # recommended\n"
+    "  pip install logly[azure]\n"
+    "  uv add opentelemetry-api azure-monitor-opentelemetry\n"
+    "  pip install opentelemetry-api azure-monitor-opentelemetry"
 )  # pragma: no cover
 
 __all__ = ["AzureMonitorSink"]
@@ -102,22 +101,32 @@ class AzureMonitorSink:
 
         configure_azure_monitor(**kwargs)  # pragma: no cover
 
-        from opentelemetry.sdk._logs import LoggerProvider  # pragma: no cover
+        from opentelemetry._logs import get_logger_provider  # pragma: no cover
 
-        self._provider: Any = LoggerProvider()
+        self._provider: Any = get_logger_provider()
         self._logger: Any = self._provider.get_logger("logly.azure_monitor")
+        self._logly_close_on_remove = True
 
     def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
         from logly.integrations._utils import (  # noqa: PLC0415
             canonical_from_priority,
             level_from_record,
             priority_from_record,
+            report_error,
             strip_ansi,
+            suppress_logly_recursion,
         )
 
         msg = strip_ansi(message.rstrip("\n"))
+        attributes: dict[str, Any] = {}
         if record is not None:
             level_name = level_from_record(record, msg)
+            extra = record.get("extra")
+            if isinstance(extra, Mapping):
+                attributes.update({str(k): str(v) for k, v in extra.items()})
+            exc_text = record.get("exception")
+            if exc_text:
+                attributes["exception.message"] = str(exc_text)
             bucket = {
                 "TRACE": "TRACE",
                 "DEBUG": "TRACE",
@@ -151,11 +160,15 @@ class AzureMonitorSink:
         except (ImportError, AttributeError):
             severity_number = 9  # INFO
 
-        self._logger.emit(
-            severity_number=severity_number,
-            body=msg,
-            attributes={},
-        )
+        try:
+            with suppress_logly_recursion():
+                self._logger.emit(
+                    severity_number=severity_number,
+                    body=msg,
+                    attributes=attributes,
+                )
+        except Exception as exc:
+            report_error("AzureMonitorSink", exc)
 
     def write(self, message: str) -> None:
         """Send one log entry to Azure Monitor.
@@ -202,14 +215,20 @@ class AzureMonitorSink:
 
     def flush(self) -> None:
         """Flush pending log records."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         try:
-            self._provider.force_flush()  # pragma: no cover
-        except Exception:
-            pass
+            if hasattr(self._provider, "force_flush"):
+                self._provider.force_flush()  # pragma: no cover
+        except Exception as exc:
+            report_error("AzureMonitorSink", exc)
 
     def close(self) -> None:
         """Shut down the logger provider."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         try:
-            self._provider.shutdown()  # pragma: no cover
-        except Exception:
-            pass
+            if hasattr(self._provider, "shutdown"):
+                self._provider.shutdown()  # pragma: no cover
+        except Exception as exc:
+            report_error("AzureMonitorSink", exc)

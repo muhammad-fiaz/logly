@@ -118,6 +118,8 @@ class CloudWatchSink:
         if aws_secret_access_key:
             kwargs["aws_secret_access_key"] = aws_secret_access_key
 
+        if batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
         self._client: Any = boto3.client("logs", **kwargs)
         self.log_group = log_group
         self.log_stream = log_stream
@@ -128,9 +130,12 @@ class CloudWatchSink:
 
         self._buffer: list[dict[str, Any]] = []
         self._lock = threading.Lock()
+        self._init_lock = threading.Lock()
         self._sequence_token: str | None = None
         self._last_flush = time.monotonic()
         self._initialized = False
+        self._closed = False
+        self._logly_close_on_remove = True
 
         # Start background flush thread
         self._stop_event = threading.Event()
@@ -143,25 +148,31 @@ class CloudWatchSink:
 
     def _ensure_stream(self) -> None:
         """Ensure the log group and stream exist."""
-        if self._initialized:
-            return
+        with self._init_lock:
+            if self._initialized:
+                return
 
-        if self.create_group:
-            try:
-                self._client.create_log_group(logGroupName=self.log_group)  # pragma: no cover
-            except self._client.exceptions.ResourceAlreadyExistsException:
-                pass
+            already_exists = getattr(
+                getattr(self._client, "exceptions", None),
+                "ResourceAlreadyExistsException",
+                (),
+            )
+            if self.create_group:
+                try:
+                    self._client.create_log_group(logGroupName=self.log_group)  # pragma: no cover
+                except already_exists:
+                    pass
 
-        if self.create_stream:
-            try:
-                self._client.create_log_stream(  # pragma: no cover
-                    logGroupName=self.log_group,
-                    logStreamName=self.log_stream,
-                )
-            except self._client.exceptions.ResourceAlreadyExistsException:
-                pass
+            if self.create_stream:
+                try:
+                    self._client.create_log_stream(  # pragma: no cover
+                        logGroupName=self.log_group,
+                        logStreamName=self.log_stream,
+                    )
+                except already_exists:
+                    pass
 
-        self._initialized = True
+            self._initialized = True
 
     def _flush_loop(self) -> None:
         """Background thread that flushes the buffer periodically."""
@@ -171,30 +182,54 @@ class CloudWatchSink:
 
     def _do_flush(self) -> None:
         """Flush buffered events to CloudWatch."""
+        from logly.integrations._utils import report_error, suppress_logly_recursion  # noqa: PLC0415
+
         with self._lock:
             if not self._buffer:
                 return
-            events = self._buffer[:]
+            events = sorted(self._buffer, key=lambda e: int(e.get("timestamp", 0)))
             self._buffer.clear()
 
-        self._ensure_stream()
+        try:
+            with suppress_logly_recursion():
+                self._ensure_stream()
+        except Exception as exc:
+            report_error("CloudWatchSink", exc)
+            return
 
-        # CloudWatch put_log_events accepts max 10,000 events per call
-        for i in range(0, len(events), 10000):
-            batch = events[i : i + 10000]
+        # CloudWatch put_log_events accepts max 10,000 events and 1,048,576 bytes
+        # (including 26 bytes of overhead per event).
+        max_bytes = 1_048_576
+        batch: list[dict[str, Any]] = []
+        batch_bytes = 0
+        batches: list[list[dict[str, Any]]] = []
+        for event in events:
+            ev_bytes = len(str(event.get("message", "")).encode("utf-8")) + 26
+            if batch and (len(batch) >= 10000 or batch_bytes + ev_bytes > max_bytes):
+                batches.append(batch)
+                batch = []
+                batch_bytes = 0
+            batch.append(event)
+            batch_bytes += ev_bytes
+        if batch:
+            batches.append(batch)
+
+        for chunk in batches:
             kwargs: dict[str, Any] = {
                 "logGroupName": self.log_group,
                 "logStreamName": self.log_stream,
-                "logEvents": batch,
+                "logEvents": chunk,
             }
             if self._sequence_token:
                 kwargs["sequenceToken"] = self._sequence_token
 
             try:
-                response = self._client.put_log_events(**kwargs)  # pragma: no cover
-                self._sequence_token = response.get("nextSequenceToken")
-            except Exception:
-                pass
+                with suppress_logly_recursion():
+                    response = self._client.put_log_events(**kwargs)  # pragma: no cover
+                if isinstance(response, dict):
+                    self._sequence_token = response.get("nextSequenceToken")
+            except Exception as exc:
+                report_error("CloudWatchSink", exc)
 
     def write(self, message: str) -> None:
         """Add a log entry to the buffer.
@@ -223,7 +258,18 @@ class CloudWatchSink:
 
     def close(self) -> None:
         """Flush remaining events and shut down the handler."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        if self._closed:
+            return
+        self._closed = True
         self._stop_event.set()
         if self._flush_thread.is_alive():
             self._flush_thread.join(timeout=5.0)
         self.flush()
+        close_fn = getattr(self._client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:
+                report_error("CloudWatchSink", exc)
