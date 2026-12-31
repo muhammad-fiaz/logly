@@ -25,10 +25,10 @@ from __future__ import annotations
 import importlib.util
 from typing import Any
 
-if importlib.util.find_spec("google.cloud.logging") is None:  # pragma: no cover
-    _has_google_cloud_logging: bool = False  # pragma: no cover
-else:
-    _has_google_cloud_logging = True
+try:  # pragma: no cover
+    _has_google_cloud_logging: bool = importlib.util.find_spec("google.cloud.logging") is not None
+except (ModuleNotFoundError, ValueError):  # pragma: no cover
+    _has_google_cloud_logging = False
 
 _IMPORT_MSG = (  # pragma: no cover
     "google-cloud-logging is required for Logly Google Cloud Logging integration.\n"

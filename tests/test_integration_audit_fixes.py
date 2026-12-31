@@ -186,3 +186,19 @@ def test_flask_before_and_teardown_enter_and_exit_context() -> None:
     outside_extra = captured[1]["extra"]
     assert isinstance(inside_extra, dict) and "request_id" in inside_extra
     assert isinstance(outside_extra, dict) and "request_id" not in outside_extra
+
+
+def test_optional_cloud_integrations_import_without_parent_packages() -> None:
+    import importlib
+
+    for mod_name in (
+        "logly.integrations.azure_monitor",
+        "logly.integrations.google_cloud_logging",
+    ):
+        saved = sys.modules.pop(mod_name, None)
+        try:
+            mod = importlib.import_module(mod_name)
+            assert mod is not None
+        finally:
+            if saved is not None:
+                sys.modules[mod_name] = saved

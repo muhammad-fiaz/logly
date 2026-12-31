@@ -27,7 +27,10 @@ import importlib.util
 from typing import Any
 
 _has_otel = importlib.util.find_spec("opentelemetry") is not None  # pragma: no cover
-_has_azure_monitor = importlib.util.find_spec("azure.monitor") is not None  # pragma: no cover
+try:  # pragma: no cover
+    _has_azure_monitor = importlib.util.find_spec("azure.monitor") is not None
+except (ModuleNotFoundError, ValueError):  # pragma: no cover
+    _has_azure_monitor = False
 
 _IMPORT_MSG = (  # pragma: no cover
     "opentelemetry-api, opentelemetry-sdk, and azure-monitor-opentelemetry "
