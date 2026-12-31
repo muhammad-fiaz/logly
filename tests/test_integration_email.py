@@ -140,6 +140,8 @@ class TestEmailHandlerFlushClose:
         handler.close()
 
 
+
+
 def test_email_sanitizes_subject_prefix_and_reports_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

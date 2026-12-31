@@ -136,6 +136,8 @@ class TestHttpHandlerFlushClose:
         handler.close()  # should not raise
 
 
+
+
 def test_http_get_omits_body_and_redacts_error_url(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
