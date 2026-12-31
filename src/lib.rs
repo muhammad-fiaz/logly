@@ -1243,19 +1243,22 @@ impl PyLogger {
 
     #[pyo3(name = "log")]
     fn log_message(&self, py: Python<'_>, level: &str, message: &str) -> PyResult<()> {
-        // Mirror LoggerEngine::log without holding the engine mutex across
-        // dispatch: resolve the level, snapshot state under a short lock,
-        // then build and deliver the record lock-free.
-        let lvl = levels::level(level).map_err(to_py_error)?;
-        let (disabled, sinks) = py.detach(|| {
-            self.engine
+        // Check disabled/empty state before resolving levels or constructing a
+        // LogRecord so suppressed calls avoid unnecessary allocation and time calls.
+        let sinks = {
+            let engine = self
+                .engine
                 .lock()
-                .map(|engine| (engine.is_disabled(&self.name), engine.sink_snapshot()))
-                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))
-        })?;
-        if disabled {
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
+            if engine.is_disabled(&self.name) {
+                return Ok(());
+            }
+            engine.sink_snapshot()
+        };
+        if sinks.is_empty() {
             return Ok(());
         }
+        let lvl = levels::level(level).map_err(to_py_error)?;
         let elapsed = now_epoch_secs() - self.started_epoch_secs;
         py.detach(|| {
             let mut record = record::LogRecord::builder(lvl, message)
@@ -1298,6 +1301,22 @@ impl PyLogger {
         exception: Option<String>,
         colors: bool,
     ) -> PyResult<()> {
+        // Check disabled state and snapshot cached sinks before resolving the
+        // level, reading the clock, or building the LogRecord.
+        let check_name = name.as_deref().unwrap_or(&self.name);
+        let sinks = {
+            let engine = self
+                .engine
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
+            if engine.is_disabled(check_name) {
+                return Ok(());
+            }
+            engine.sink_snapshot()
+        };
+        if sinks.is_empty() {
+            return Ok(());
+        }
         let lvl = levels::level(level).map_err(to_py_error)?;
         let mut builder = record::LogRecord::builder(lvl, message).colors(colors);
         if let Some(n) = name {
@@ -1326,20 +1345,6 @@ impl PyLogger {
         }
         record.elapsed_secs = Some((now_epoch_secs() - self.started_epoch_secs).max(0.0));
 
-        // Snapshot under a short lock, then dispatch outside it: sinks may
-        // perform blocking file/network/compression I/O and invoke Python
-        // callbacks, none of which may serialize behind the engine mutex.
-        // Honor enable/disable like LoggerEngine::log does. When no
-        // explicit name was given the record carries this logger's name.
-        let (disabled, sinks) = py.detach(|| {
-            self.engine
-                .lock()
-                .map(|engine| (engine.is_disabled(&record.name), engine.sink_snapshot()))
-                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))
-        })?;
-        if disabled {
-            return Ok(());
-        }
         py.detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error))
     }
 

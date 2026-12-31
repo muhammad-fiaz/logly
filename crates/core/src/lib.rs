@@ -57,6 +57,7 @@ pub type SinkId = u64;
 /// thread or wrapped in a `Mutex` for multi-threaded access.
 pub struct LoggerEngine {
     sinks: HashMap<SinkId, Arc<dyn Sink>>,
+    cached_sinks: Arc<[Arc<dyn Sink>]>,
     next_sink_id: SinkId,
     disabled: BTreeSet<String>,
 }
@@ -73,9 +74,14 @@ impl LoggerEngine {
     pub fn new() -> Self {
         Self {
             sinks: HashMap::new(),
+            cached_sinks: Arc::from([]),
             next_sink_id: 1,
             disabled: BTreeSet::new(),
         }
+    }
+
+    fn rebuild_sink_cache(&mut self) {
+        self.cached_sinks = self.sinks.values().cloned().collect::<Vec<_>>().into();
     }
 
     /// Registers a sink and returns its unique identifier.
@@ -93,6 +99,7 @@ impl LoggerEngine {
         let sink_id = self.next_sink_id;
         self.next_sink_id = self.next_sink_id.saturating_add(1);
         self.sinks.insert(sink_id, sink);
+        self.rebuild_sink_cache();
         sink_id
     }
 
@@ -114,6 +121,7 @@ impl LoggerEngine {
         } else {
             self.sinks.clear();
         }
+        self.rebuild_sink_cache();
         Ok(())
     }
 
@@ -185,8 +193,8 @@ impl LoggerEngine {
     /// call [`deliver`](Self::deliver)/[`flush_all`](Self::flush_all) without
     /// holding any engine lock across slow sink I/O.
     #[must_use]
-    pub fn sink_snapshot(&self) -> Vec<Arc<dyn Sink>> {
-        self.sinks.values().cloned().collect()
+    pub fn sink_snapshot(&self) -> Arc<[Arc<dyn Sink>]> {
+        Arc::clone(&self.cached_sinks)
     }
 
     /// Dispatches a pre-built [`LogRecord`] to all registered sinks.
