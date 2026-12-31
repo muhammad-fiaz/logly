@@ -94,7 +94,7 @@ pub enum Stream {
 /// Console sink for standard output or error.
 ///
 /// Renders records using the configured formatter and optionally applies
-/// ANSI colorization via [`color::paint`].
+/// ANSI colorization.
 ///
 /// # Examples
 ///
@@ -148,8 +148,7 @@ impl Sink for ConsoleSink {
         if !self.filter.accept(record) {
             return Ok(());
         }
-        let line = self.formatter.format(record)?;
-        let line = color::parse_log_markup(&record.level, &line, self.colorize);
+        let line = self.formatter.format_styled(record, self.colorize)?;
         match self.stream {
             Stream::Stdout => writeln!(stdout(), "{line}")?,
             Stream::Stderr => writeln!(stderr(), "{line}")?,
@@ -422,7 +421,7 @@ impl Sink for FileSink {
         if !self.filter.accept(record) {
             return Ok(());
         }
-        let line = color::parse_log_markup(&record.level, &self.formatter.format(record)?, false);
+        let line = self.formatter.format_styled(record, false)?;
         let line_bytes = line.len() + 1; // plus newline
 
         let mut guard = self

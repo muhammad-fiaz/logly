@@ -59,6 +59,19 @@ pub trait Formatter: Send + Sync {
     /// Implementations return an error when rendering fails (e.g., template
     /// syntax errors, I/O failures).
     fn format(&self, record: &LogRecord) -> LoglyResult<String>;
+
+    /// Formats one record with optional markup styling.
+    ///
+    /// The default implementation delegates to [`format`](Self::format) so
+    /// formatters that emit already-rendered text or structured payloads
+    /// (such as JSON or custom callbacks) are never re-parsed as markup.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when rendering fails.
+    fn format_styled(&self, record: &LogRecord, _colorize: bool) -> LoglyResult<String> {
+        self.format(record)
+    }
 }
 
 /// Placeholder-based formatter with full Python-style format spec support.
@@ -329,17 +342,48 @@ fn resolve_token<'a>(
 /// Supports escaped braces: `{{` produces a literal `{`, and `}}` produces a
 /// literal `}`. Unknown tokens are preserved as-is (e.g., `{unknown}`).
 fn format_template(template: &str, record: &LogRecord, timestamp_format: &str) -> String {
+    format_template_inner(template, record, timestamp_format, None)
+}
+
+/// Formats the template while applying markup only to literal template spans
+/// (and to `{message}` when `record.colors` is `true`).
+///
+/// Interpolated record values (`{message}` by default, `{extra[...]}`,
+/// `{name}`, `{file}`, `{exception}`, etc.) are never passed through the
+/// markup parser.
+fn format_template_inner(
+    template: &str,
+    record: &LogRecord,
+    timestamp_format: &str,
+    style_colorize: Option<bool>,
+) -> String {
     let mut result = String::with_capacity(template.len());
+    let mut literal_buf = String::new();
     let mut chars = template.chars().peekable();
+
+    let flush_literal = |buf: &mut String, out: &mut String| {
+        if buf.is_empty() {
+            return;
+        }
+        if let Some(colorize) = style_colorize {
+            let rendered = color::parse_log_markup_preserving_unknown(&record.level, buf, colorize);
+            out.push_str(&rendered);
+        } else {
+            out.push_str(buf);
+        }
+        buf.clear();
+    };
 
     while let Some(ch) = chars.next() {
         if ch == '{' {
             // Check for escaped brace: {{ -> {
             if chars.peek() == Some(&'{') {
-                result.push('{');
+                literal_buf.push('{');
                 chars.next();
                 continue;
             }
+
+            flush_literal(&mut literal_buf, &mut result);
 
             // Read token name until } or :
             let mut token = String::new();
@@ -364,8 +408,16 @@ fn format_template(template: &str, record: &LogRecord, timestamp_format: &str) -
             } else {
                 timestamp_format
             };
-            let value =
+            let mut value =
                 resolve_token(&token, record, ts_fmt).unwrap_or_else(|| format!("{{{token}}}"));
+
+            // Interpret markup inside `{message}` only when explicitly opted in.
+            if token == "message"
+                && record.colors
+                && let Some(colorize) = style_colorize
+            {
+                value = color::parse_log_markup_preserving_unknown(&record.level, &value, colorize);
+            }
 
             // Apply format spec
             if spec.is_empty() {
@@ -376,22 +428,22 @@ fn format_template(template: &str, record: &LogRecord, timestamp_format: &str) -
         } else if ch == '}' {
             // Check for escaped brace: }} -> }
             if chars.peek() == Some(&'}') {
-                result.push('}');
+                literal_buf.push('}');
                 chars.next();
             } else {
-                result.push('}');
+                literal_buf.push('}');
             }
         } else {
-            result.push(ch);
+            literal_buf.push(ch);
         }
     }
 
+    flush_literal(&mut literal_buf, &mut result);
     result
 }
 
-impl Formatter for TemplateFormatter {
-    fn format(&self, record: &LogRecord) -> LoglyResult<String> {
-        let mut output = format_template(&self.template, record, &self.timestamp_format);
+impl TemplateFormatter {
+    fn append_exception(&self, record: &LogRecord, output: &mut String) {
         // An attached exception must always be visible, even when the
         // template does not contain an `{exception}` token
         // (e.g. the default format). See issues #135 and #136.
@@ -411,6 +463,27 @@ impl Formatter for TemplateFormatter {
                 output.push_str(trimmed);
             }
         }
+    }
+}
+
+impl Formatter for TemplateFormatter {
+    fn format(&self, record: &LogRecord) -> LoglyResult<String> {
+        let mut output = format_template(&self.template, record, &self.timestamp_format);
+        self.append_exception(record, &mut output);
+        Ok(output)
+    }
+
+    fn format_styled(&self, record: &LogRecord, colorize: bool) -> LoglyResult<String> {
+        let mut output = format_template_inner(
+            &self.template,
+            record,
+            &self.timestamp_format,
+            Some(colorize),
+        );
+        if colorize && !self.template.contains('<') {
+            output = color::paint(&record.level, &output, true);
+        }
+        self.append_exception(record, &mut output);
         Ok(output)
     }
 }

@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 chrono.workspace = true
+color.workspace = true
 error.workspace = true
 record.workspace = true
 source.workspace = true

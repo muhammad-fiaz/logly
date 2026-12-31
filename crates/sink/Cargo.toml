@@ -7,7 +7,6 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-color.workspace = true
 compress.workspace = true
 concurrency.workspace = true
 config.workspace = true
