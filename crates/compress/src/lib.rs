@@ -264,7 +264,7 @@ pub fn cleanup_old_archives_with(
     keep_count: Option<u32>,
     max_age_secs: Option<u64>,
 ) -> LoglyResult<()> {
-    let extensions = ["gz", "zip", "bz2", "xz", "zst"];
+    const EXTENSIONS: [&str; 5] = [".gz", ".zip", ".bz2", ".xz", ".zst"];
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
 
     if dir.is_dir() {
@@ -275,9 +275,7 @@ pub fn cleanup_old_archives_with(
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
             if let Some(remainder) = name.strip_prefix(base_name) {
-                let is_compressed = extensions
-                    .iter()
-                    .any(|ext| remainder.ends_with(&format!(".{ext}")));
+                let is_compressed = EXTENSIONS.iter().any(|ext| remainder.ends_with(ext));
                 if is_compressed || is_rotated_suffix(remainder) {
                     candidates.push(entry.path());
                 }
@@ -296,34 +294,44 @@ pub fn cleanup_old_archives_with(
         seen.insert(key)
     });
 
-    candidates.sort_by(|a, b| {
-        let ma = a.metadata().and_then(|m| m.modified()).ok();
-        let mb = b.metadata().and_then(|m| m.modified()).ok();
-        mb.cmp(&ma)
-            .then_with(|| b.as_os_str().len().cmp(&a.as_os_str().len()))
-            .then_with(|| b.cmp(a))
+    // Stat each candidate once instead of O(N log N) times during sorting and
+    // a second pass during age pruning.
+    let mut ranked: Vec<(PathBuf, Option<std::time::SystemTime>, usize)> = candidates
+        .into_iter()
+        .map(|p| {
+            let mtime = p.metadata().and_then(|m| m.modified()).ok();
+            let len = p.as_os_str().len();
+            (p, mtime, len)
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.0.cmp(&a.0))
     });
 
     let mut to_remove = Vec::new();
 
     if let Some(count) = keep_count
-        && candidates.len() > count as usize
+        && ranked.len() > count as usize
     {
-        to_remove.extend_from_slice(&candidates[count as usize..]);
-        candidates.truncate(count as usize);
+        for (path, _, _) in ranked.drain(count as usize..) {
+            to_remove.push(path);
+        }
     }
 
     if let Some(max_age) = max_age_secs {
         let now = std::time::SystemTime::now();
         let max_duration = std::time::Duration::from_secs(max_age);
-        for path in &candidates {
-            if let Ok(modified) = path.metadata().and_then(|m| m.modified()) {
+        for (path, modified_opt, _) in ranked {
+            if let Some(modified) = modified_opt {
                 let is_old = match now.duration_since(modified) {
                     Ok(age) => age > max_duration,
                     Err(_) => false, // File is in the future; don't delete
                 };
                 if is_old {
-                    to_remove.push(path.clone());
+                    to_remove.push(path);
                 }
             }
         }
