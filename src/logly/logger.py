@@ -445,6 +445,20 @@ class Level:
 
 _EMPTY_CONTEXT: Final[dict[str, object]] = {}
 _EMPTY_STR_MAP: Final[dict[str, str]] = {}
+_MODULE_NAME_CACHE: dict[str, str] = {}
+_MODULE_NAME_CACHE_LIMIT: Final[int] = 4096
+
+
+def _module_from_file(file_path: str) -> str:
+    """Return cached stem for *file_path* with bounded cache growth."""
+    cached = _MODULE_NAME_CACHE.get(file_path)
+    if cached is not None:
+        return cached
+    module_name = os.path.splitext(os.path.basename(file_path))[0]
+    if len(_MODULE_NAME_CACHE) >= _MODULE_NAME_CACHE_LIMIT:
+        _MODULE_NAME_CACHE.clear()
+    _MODULE_NAME_CACHE[file_path] = module_name
+    return module_name
 
 
 def _current_context() -> dict[str, object]:
@@ -1634,7 +1648,7 @@ class Logger:
                         caller_line = caller.f_lineno
                         caller_func = caller.f_code.co_name
                         if caller_file:
-                            caller_module = os.path.splitext(os.path.basename(caller_file))[0]
+                            caller_module = _module_from_file(caller_file)
                     except ValueError:
                         pass
                     finally:
@@ -1744,7 +1758,7 @@ class Logger:
                     line_val = cap_frame.f_lineno
                     func_val = cap_frame.f_code.co_name
                     if file_val:
-                        module_val = os.path.splitext(os.path.basename(file_val))[0]
+                        module_val = _module_from_file(file_val)
             except ValueError:
                 pass
             finally:
