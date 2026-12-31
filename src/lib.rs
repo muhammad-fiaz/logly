@@ -17,7 +17,9 @@ use filter::LevelFilter;
 use format::{JsonFormatter, TemplateFormatter};
 use levels::{level, levels, register_level_with_icon};
 use pyo3::IntoPyObject;
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use sink::{ConsoleSink, EnqueueSink, FileSink, Stream};
 use std::collections::HashMap;
@@ -212,8 +214,41 @@ fn update_record_from_py_dict(
     Ok(())
 }
 
+/// Shared, GC-clearable slot for a Python object retained by a sink.
+///
+/// Allows `PyLogger::__traverse__` and `PyLogger::__clear__` to discover and
+/// break reference cycles across sinks, formatters, filters, patchers, namers,
+/// and rotation predicates without leaking `pyo3` into the pure-Rust crates.
+struct PySlot(Mutex<Option<Py<PyAny>>>);
+
+impl PySlot {
+    fn new(obj: Py<PyAny>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Some(obj))))
+    }
+
+    fn clone_ref(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|obj| obj.clone_ref(py)))
+    }
+
+    fn visit(&self, visitor: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Ok(guard) = self.0.try_lock()
+            && let Some(ref obj) = *guard
+        {
+            visitor.call(obj)?;
+        }
+        Ok(())
+    }
+
+    fn take(&self) -> Option<Py<PyAny>> {
+        self.0.lock().ok().and_then(|mut guard| guard.take())
+    }
+}
+
 struct PyObjectSink {
-    sink: Py<PyAny>,
+    sink: Arc<PySlot>,
     formatter: Box<dyn format::Formatter>,
     filter: Box<dyn filter::Filter>,
     colorize: bool,
@@ -231,7 +266,10 @@ impl sink::Sink for PyObjectSink {
             format!("{line}\n")
         };
         Python::attach(|py| {
-            let py_sink = self.sink.bind(py);
+            let Some(py_sink_obj) = self.sink.clone_ref(py) else {
+                return Ok(());
+            };
+            let py_sink = py_sink_obj.bind(py);
             // Python sink failures are reported on stderr but never raised:
             // a logging call must not crash the application because one
             // custom sink misbehaved. The record is still considered
@@ -251,7 +289,10 @@ impl sink::Sink for PyObjectSink {
 
     fn flush(&self) -> Result<(), LoglyError> {
         Python::attach(|py| {
-            let py_sink = self.sink.bind(py);
+            let Some(py_sink_obj) = self.sink.clone_ref(py) else {
+                return Ok(());
+            };
+            let py_sink = py_sink_obj.bind(py);
             if let Ok(flush_meth) = py_sink.getattr("flush")
                 && let Err(error) = flush_meth.call0()
             {
@@ -263,14 +304,19 @@ impl sink::Sink for PyObjectSink {
 }
 
 struct PyObjectFormatter {
-    callable: Py<PyAny>,
+    callable: Arc<PySlot>,
 }
 
 impl format::Formatter for PyObjectFormatter {
     fn format(&self, record: &record::LogRecord) -> Result<String, error::LoglyError> {
         Python::attach(|py| {
+            let Some(callable) = self.callable.clone_ref(py) else {
+                return Err(error::LoglyError::Formatter(
+                    "python custom formatter has been cleared".to_owned(),
+                ));
+            };
             let record_dict = record_to_py_dict(py, record);
-            let res = self.callable.bind(py).call1((record_dict,)).map_err(|e| {
+            let res = callable.bind(py).call1((record_dict,)).map_err(|e| {
                 error::LoglyError::Formatter(format!("python custom formatter error: {e}"))
             })?;
             let s: String = res.extract().map_err(|e| {
@@ -284,7 +330,7 @@ impl format::Formatter for PyObjectFormatter {
 }
 
 struct PyObjectFilter {
-    callable: Py<PyAny>,
+    callable: Arc<PySlot>,
 }
 
 impl filter::Filter for PyObjectFilter {
@@ -293,8 +339,11 @@ impl filter::Filter for PyObjectFilter {
         // but never silent: report the failure on stderr like Python's
         // logging.Handler.handleError does.
         Python::attach(|py| {
+            let Some(callable) = self.callable.clone_ref(py) else {
+                return Ok::<bool, LoglyError>(false);
+            };
             let record_dict = record_to_py_dict(py, record);
-            match self.callable.bind(py).call1((record_dict,)) {
+            match callable.bind(py).call1((record_dict,)) {
                 Ok(res) => match res.extract::<bool>() {
                     Ok(accept) => Ok::<bool, LoglyError>(accept),
                     Err(error) => {
@@ -314,15 +363,18 @@ impl filter::Filter for PyObjectFilter {
 
 struct PatchedSink {
     inner: Arc<dyn sink::Sink>,
-    patch: Py<PyAny>,
+    patch: Arc<PySlot>,
 }
 
 impl sink::Sink for PatchedSink {
     fn handle(&self, record: &record::LogRecord) -> Result<(), LoglyError> {
         let mut patched_record = record.clone();
         Python::attach(|py| {
+            let Some(patch) = self.patch.clone_ref(py) else {
+                return Ok::<(), LoglyError>(());
+            };
             let record_dict = record_to_py_dict(py, &patched_record);
-            self.patch
+            patch
                 .bind(py)
                 .call1((&record_dict,))
                 .map_err(|e| LoglyError::Sink(format!("failed to call patch: {e}")))?;
@@ -345,15 +397,17 @@ impl sink::Sink for PatchedSink {
 /// Converts a Python callable into a rotated-path namer.
 ///
 /// The callable receives the default rotated path and must return a path
-/// (a string or a path-like object). Failures are swallowed: the namer is a
-/// best-effort customization, so an exception or an invalid result falls
-/// back to the default destination. This keeps a misbehaving namer from
-/// breaking logging or overwriting existing files.
-fn py_namer_to_resolver(namer: Py<PyAny>) -> sink::RotatedPathNamer {
+/// (a string or a path-like object). Failures fall back to the default
+/// destination so a misbehaving namer cannot break logging or overwrite
+/// existing files.
+fn py_namer_to_resolver(namer: Arc<PySlot>) -> sink::RotatedPathNamer {
     Arc::new(move |default: &Path| {
         Python::attach(|py| {
+            let Some(namer_obj) = namer.clone_ref(py) else {
+                return default.to_path_buf();
+            };
             let arg = default.to_string_lossy();
-            let Ok(result) = namer.bind(py).call1((arg.as_ref(),)) else {
+            let Ok(result) = namer_obj.bind(py).call1((arg.as_ref(),)) else {
                 return default.to_path_buf();
             };
             result
@@ -375,6 +429,7 @@ fn py_namer_to_resolver(namer: Py<PyAny>) -> sink::RotatedPathNamer {
 fn resolve_filter(
     py: Python<'_>,
     filter_obj: Option<Py<PyAny>>,
+    slots: &mut Vec<Arc<PySlot>>,
 ) -> PyResult<Arc<dyn filter::Filter>> {
     if let Some(f_obj) = filter_obj {
         let f_bound = f_obj.bind(py);
@@ -399,7 +454,9 @@ fn resolve_filter(
             }
             Ok(Arc::new(filter::ExtraFilter::new(map)))
         } else if f_bound.is_callable() {
-            Ok(Arc::new(PyObjectFilter { callable: f_obj }))
+            let slot = PySlot::new(f_obj);
+            slots.push(Arc::clone(&slot));
+            Ok(Arc::new(PyObjectFilter { callable: slot }))
         } else {
             Err(PyValueError::new_err(
                 "filter must be a string, dict, or callable",
@@ -718,6 +775,7 @@ fn resolve_compression_codec_py(
 struct PyLogger {
     engine: Mutex<LoggerEngine>,
     sink_levels: Mutex<HashMap<u64, i32>>,
+    py_slots: Mutex<HashMap<u64, Vec<Arc<PySlot>>>>,
     min_level_cache: AtomicI64,
     name: String,
     started_epoch_secs: f64,
@@ -757,10 +815,46 @@ impl PyLogger {
         Self {
             engine: Mutex::new(LoggerEngine::new()),
             sink_levels: Mutex::new(HashMap::new()),
+            py_slots: Mutex::new(HashMap::new()),
             min_level_cache: AtomicI64::new(i64::MAX),
             name: String::from("logly"),
             started_epoch_secs: now_epoch_secs(),
         }
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Ok(slots_map) = self.py_slots.try_lock() {
+            for slots in slots_map.values() {
+                for slot in slots {
+                    slot.visit(&visit)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn __clear__(&self) {
+        let mut taken: Vec<Py<PyAny>> = Vec::new();
+        if let Ok(mut slots_map) = self.py_slots.lock() {
+            for (_, slots) in slots_map.drain() {
+                for slot in slots {
+                    if let Some(obj) = slot.take() {
+                        taken.push(obj);
+                    }
+                }
+            }
+        }
+        let sinks = self.engine.lock().ok().map(|mut engine| {
+            let snapshot = engine.sink_snapshot();
+            let _ = engine.remove_sink(None);
+            snapshot
+        });
+        if let Some(sinks) = sinks
+            && !sinks.is_empty()
+        {
+            Python::attach(|py| py.detach(|| drop(sinks)));
+        }
+        drop(taken);
     }
 
     #[pyo3(signature = (
@@ -811,8 +905,9 @@ impl PyLogger {
     ) -> PyResult<u64> {
         let level_obj = levels::level(level).map_err(to_py_error)?;
         let min_priority = level_obj.priority();
+        let mut py_slots_for_sink: Vec<Arc<PySlot>> = Vec::new();
         let level_filter: Arc<dyn filter::Filter> = Arc::new(LevelFilter::new(level_obj));
-        let custom_filter = resolve_filter(py, filter)?;
+        let custom_filter = resolve_filter(py, filter, &mut py_slots_for_sink)?;
         let filter_chain: Box<dyn filter::Filter> =
             Box::new(filter::FilterChain::all(vec![level_filter, custom_filter]));
 
@@ -872,7 +967,9 @@ impl PyLogger {
             if let Ok(fmt_str) = fmt_bound.extract::<String>() {
                 Box::new(TemplateFormatter::new(fmt_str))
             } else if fmt_bound.is_callable() {
-                Box::new(PyObjectFormatter { callable: fmt_obj })
+                let slot = PySlot::new(fmt_obj);
+                py_slots_for_sink.push(Arc::clone(&slot));
+                Box::new(PyObjectFormatter { callable: slot })
             } else {
                 return Err(PyValueError::new_err("format must be a string or callable"));
             }
@@ -923,8 +1020,11 @@ impl PyLogger {
                     // default rotated path and returns the destination.
                     // Non-callable or missing values keep the default
                     // naming behavior.
-                    let namer_resolver: Option<sink::RotatedPathNamer> =
-                        namer.map(|n| py_namer_to_resolver(n));
+                    let namer_resolver: Option<sink::RotatedPathNamer> = namer.map(|n| {
+                        let slot = PySlot::new(n);
+                        py_slots_for_sink.push(Arc::clone(&slot));
+                        py_namer_to_resolver(slot)
+                    });
                     let (rotation_policy, rotation_callable) = if let Some(ref r) = rotation {
                         resolve_rotation_policy_py(r.bind(py))?
                     } else {
@@ -946,10 +1046,15 @@ impl PyLogger {
                     // condition is observable instead of silently ignored.
                     let rotation_check: Option<sink::RotationCheck> =
                         rotation_callable.map(|callback| {
+                            let slot = PySlot::new(callback);
+                            py_slots_for_sink.push(Arc::clone(&slot));
                             Arc::new(move |path: &std::path::Path, size: u64| {
                                 Python::attach(|py| {
+                                    let Some(callback_obj) = slot.clone_ref(py) else {
+                                        return Ok(false);
+                                    };
                                     let path_str = path.to_string_lossy();
-                                    let verdict = callback
+                                    let verdict = callback_obj
                                         .bind(py)
                                         .call1((path_str.as_ref(), size))
                                         .map_err(|e| {
@@ -991,8 +1096,10 @@ impl PyLogger {
                     "namer requires a file path sink (it customizes rotated file names)",
                 ));
             }
+            let slot = PySlot::new(sink);
+            py_slots_for_sink.push(Arc::clone(&slot));
             Arc::new(PyObjectSink {
-                sink,
+                sink: slot,
                 formatter,
                 filter: filter_chain,
                 colorize: colorize.unwrap_or(false),
@@ -1006,9 +1113,11 @@ impl PyLogger {
         };
 
         if let Some(p) = patch {
+            let slot = PySlot::new(p);
+            py_slots_for_sink.push(Arc::clone(&slot));
             final_sink = Arc::new(PatchedSink {
                 inner: final_sink,
-                patch: p,
+                patch: slot,
             });
         }
 
@@ -1018,6 +1127,11 @@ impl PyLogger {
             .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
         let sink_id = engine.add_sink(final_sink);
         drop(engine);
+        if !py_slots_for_sink.is_empty()
+            && let Ok(mut slots_map) = self.py_slots.lock()
+        {
+            slots_map.insert(sink_id, py_slots_for_sink);
+        }
         if let Ok(mut levels_map) = self.sink_levels.lock() {
             levels_map.insert(sink_id, i32::from(min_priority));
             let min_val = levels_map
@@ -1039,6 +1153,16 @@ impl PyLogger {
                 .remove_sink(sink_id)
                 .map_err(to_py_error)
         })?;
+        let removed_slots = if let Ok(mut slots_map) = self.py_slots.lock() {
+            if let Some(id) = sink_id {
+                slots_map.remove(&id).unwrap_or_default()
+            } else {
+                slots_map.drain().flat_map(|(_, v)| v).collect()
+            }
+        } else {
+            Vec::new()
+        };
+        drop(removed_slots);
         if let Ok(mut levels_map) = self.sink_levels.lock() {
             if let Some(id) = sink_id {
                 levels_map.remove(&id);
