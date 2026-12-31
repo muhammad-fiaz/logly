@@ -211,9 +211,10 @@ class CloudWatchSink:
 
         with self._lock:
             self._buffer.append(event)
+            should_flush = len(self._buffer) >= self.batch_size
 
         # Auto-flush if buffer is full
-        if len(self._buffer) >= self.batch_size:
+        if should_flush:
             self.flush()
 
     def flush(self) -> None:

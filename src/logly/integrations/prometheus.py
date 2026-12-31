@@ -111,6 +111,7 @@ class PrometheusLogSink:
 
         msg = strip_ansi(message.rstrip("\n"))
         upper = msg.upper()
+        level = "INFO"
         for name in (
             "FATAL",
             "CRITICAL",

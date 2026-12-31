@@ -128,15 +128,10 @@ class SentrySink:
         except ImportError:
             return
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import detect_canonical_level, strip_ansi  # noqa: PLC0415
 
         msg = strip_ansi(message.rstrip("\n"))
-        detected_level: _SentryLevel = "info"
-        upper = msg.upper()
-        for logly_name, sentry_name in _SENTRY_LEVEL_MAP.items():
-            if logly_name in upper:
-                detected_level = sentry_name
-                break
+        detected_level: _SentryLevel = _SENTRY_LEVEL_MAP.get(detect_canonical_level(msg), "info")
 
         level_order: dict[str, int] = {"debug": 0, "info": 1, "warning": 2, "error": 3, "fatal": 4}
         threshold = level_order.get(_SENTRY_LEVEL_MAP.get(self._level, "warning"), 2)

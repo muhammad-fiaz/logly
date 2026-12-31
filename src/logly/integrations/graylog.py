@@ -180,7 +180,7 @@ class GraylogSink:
                 else:
                     sock.sendto(payload, (self.host, self.port))  # pragma: no cover
         except Exception:
-            self._socket = None
+            self.close()
 
     def _send_chunked(self, data: bytes) -> None:
         """Send data as GELF chunks over UDP.

@@ -156,7 +156,7 @@ class LogstashSink:
                 sock = self._get_socket()
                 sock.sendto(data, (self.host, self.port))  # pragma: no cover
         except Exception:
-            self._socket = None
+            self.close()
 
     @staticmethod
     def _detect_level(message: str) -> str:

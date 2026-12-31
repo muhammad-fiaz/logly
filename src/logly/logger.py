@@ -722,8 +722,10 @@ class Logger:
             else:
                 colorize = False
 
-        # Detect logging.Handler — wrap it as a callable
-        if isinstance(sink, logging.Handler):
+        # Detect stdlib logging.Handler — wrap it as a callable. Skip handlers
+        # that implement a Logly `write()` sink method directly (e.g.
+        # PropagateHandler), which expect formatted lines rather than emit().
+        if isinstance(sink, logging.Handler) and not callable(getattr(sink, "write", None)):
             handler = sink
 
             def _handler_sink(message: str) -> None:
