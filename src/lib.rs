@@ -162,7 +162,9 @@ fn update_record_from_py_dict(
     record_dict: &Bound<'_, pyo3::types::PyDict>,
 ) -> PyResult<()> {
     if let Some(msg_val) = record_dict.get_item("message")? {
-        record.message = msg_val.extract::<String>()?;
+        record.message = msg_val
+            .extract::<String>()
+            .or_else(|_| msg_val.str().map(|s| s.to_string_lossy().into_owned()))?;
     }
     if let Some(level_val) = record_dict.get_item("level")?
         && let Ok(level_str) = level_val.extract::<String>()
@@ -178,7 +180,10 @@ fn update_record_from_py_dict(
     {
         record.file = Some(s);
     }
-    if let Some(line_val) = record_dict.get_item("line")? {
+    if let Some(line_val) = record_dict.get_item("line")?
+        && !line_val.is_none()
+        && !line_val.is_instance_of::<pyo3::types::PyBool>()
+    {
         record.line = Some(line_val.extract::<u32>()?);
     }
     if let Some(func_val) = record_dict.get_item("function")? {
@@ -198,8 +203,12 @@ fn update_record_from_py_dict(
     {
         let mut new_extra = std::collections::BTreeMap::new();
         for (k, v) in extra_dict.iter() {
-            let k_str = k.extract::<String>()?;
-            let v_str = v.extract::<String>()?;
+            let k_str = k
+                .extract::<String>()
+                .or_else(|_| k.str().map(|s| s.to_string_lossy().into_owned()))?;
+            let v_str = v
+                .extract::<String>()
+                .or_else(|_| v.str().map(|s| s.to_string_lossy().into_owned()))?;
             new_extra.insert(k_str, v_str);
         }
         record.extra = new_extra;
@@ -407,8 +416,12 @@ fn py_namer_to_resolver(namer: Arc<PySlot>) -> sink::RotatedPathNamer {
                 return default.to_path_buf();
             };
             let arg = default.to_string_lossy();
-            let Ok(result) = namer_obj.bind(py).call1((arg.as_ref(),)) else {
-                return default.to_path_buf();
+            let result = match namer_obj.bind(py).call1((arg.as_ref(),)) {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("logly: namer raised {error}");
+                    return default.to_path_buf();
+                }
             };
             result
                 .extract::<String>()

@@ -1590,12 +1590,25 @@ class Logger:
                     effective_kwargs = dict(kwargs) if kwargs else {}
 
                 if args or effective_kwargs:
-                    rendered = render_message(
-                        message_str,
-                        args if args else None,
-                        effective_kwargs if effective_kwargs else None,
-                        lazy=self._options.lazy,
-                    )
+                    try:
+                        rendered = render_message(
+                            message_str,
+                            args if args else None,
+                            effective_kwargs if effective_kwargs else None,
+                            lazy=self._options.lazy,
+                        )
+                    except UnicodeEncodeError:
+                        sanitized_msg = message_str.encode("utf-8", "replace").decode("utf-8")
+                        resolved_args = (
+                            tuple(a() if (self._options.lazy and callable(a)) else a for a in args)
+                            if args
+                            else ()
+                        )
+                        resolved_kw = {
+                            k: (v() if (self._options.lazy and callable(v)) else v)
+                            for k, v in effective_kwargs.items()
+                        }
+                        rendered = sanitized_msg.format(*resolved_args, **resolved_kw)
                 else:
                     # Nothing to substitute: skip the native formatting call.
                     # This also matches the reference semantics of only
@@ -1695,8 +1708,12 @@ class Logger:
             for patcher in self._patchers:
                 try:
                     patcher(record_dict)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    if sys.stderr is not None:
+                        try:
+                            print(f"logly: patcher raised {exc}", file=sys.stderr)  # noqa: T201
+                        except Exception:
+                            pass
 
             rendered = str(record_dict.get("message", rendered))
             patched_extra = record_dict.get("extra", extra_map)
@@ -1776,20 +1793,40 @@ class Logger:
         ):
             _logly_level_tls.level = inspect_level(level_name)[1]
 
-        self._native.log_structured(
-            level=level_name,
-            message=rendered,
-            name=self._name,
-            file=file_val,
-            line=line_val,
-            function=func_val,
-            module=module_val,
-            thread_name=thread_name,
-            process_id=process_id,
-            extra=extra_str_map,
-            exception=exc_text,
-            colors=self._options.colors,
-        )
+        try:
+            self._native.log_structured(
+                level=level_name,
+                message=rendered,
+                name=self._name,
+                file=file_val,
+                line=line_val,
+                function=func_val,
+                module=module_val,
+                thread_name=thread_name,
+                process_id=process_id,
+                extra=extra_str_map,
+                exception=exc_text,
+                colors=self._options.colors,
+            )
+        except UnicodeEncodeError:
+
+            def _clean(value: str) -> str:
+                return value.encode("utf-8", "replace").decode("utf-8")
+
+            self._native.log_structured(
+                level=_clean(level_name),
+                message=_clean(rendered),
+                name=_clean(self._name),
+                file=_clean(file_val) if file_val is not None else None,
+                line=line_val,
+                function=_clean(func_val) if func_val is not None else None,
+                module=_clean(module_val) if module_val is not None else None,
+                thread_name=_clean(thread_name) if thread_name is not None else None,
+                process_id=process_id,
+                extra={_clean(k): _clean(v) for k, v in extra_str_map.items()},
+                exception=_clean(exc_text) if exc_text is not None else None,
+                colors=self._options.colors,
+            )
 
         if self._options.record:
             return record_dict
