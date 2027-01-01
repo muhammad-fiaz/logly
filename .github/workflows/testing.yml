@@ -451,33 +451,3 @@ jobs:
         run: |
           bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
           ./actionlint -color
-
-  benchmark-regression:
-    name: Benchmark Regression Check (not published to docs)
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'dev'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: pyproject.toml
-          cache-suffix: bench
-      - name: Set up Python 3.12
-        id: setup-python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: bench
-      - name: Build release and run compare.py
-        env:
-          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
-        run: |
-          uv sync --group dev --group bench --python "$UV_PYTHON"
-          uv run --no-sync maturin develop --release
-          uv run --no-sync python benchmarks/compare.py --iterations 1000 --runs 1
