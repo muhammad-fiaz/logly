@@ -1,0 +1,198 @@
+name: Temporary Diagnostics
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diag-graalpy:
+    name: Diag GraalPy thread dumps
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v7
+        id: py
+        with:
+          python-version: "graalpy-25.4"
+      - name: Build and run thread-dump diagnostics
+        shell: bash
+        env:
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: |
+          uv sync --no-dev --python "$UV_PYTHON"
+          uv pip install --python "$UV_PYTHON" maturin
+          uv run --no-sync maturin build --release --out dist -i "$UV_PYTHON"
+          uv pip install --python "$UV_PYTHON" --force-reinstall dist/*.whl
+          uv run --no-sync python -u -c "
+          import faulthandler, sys, threading, time
+          from logly import Logger
+
+          print('=== DIAG 1: full_enqueue ===')
+          faulthandler.dump_traceback_later(4.0, repeat=True, file=sys.stderr)
+          t0 = time.monotonic()
+          lg = Logger()
+          gate = threading.Event()
+          dropped = 0
+          def slow_sink(_msg):
+              gate.wait(timeout=0.5)
+          lg.add(slow_sink, level='INFO', format='{message}', enqueue=True)
+          try:
+              for i in range(1500):
+                  try:
+                      lg.info(f'msg-{i}')
+                  except RuntimeError:
+                      dropped += 1
+          finally:
+              print(f'loop done at {time.monotonic()-t0:.2f}s dropped={dropped}')
+              gate.set()
+              lg.complete()
+              print(f'complete done at {time.monotonic()-t0:.2f}s')
+              lg.remove()
+              print(f'remove done at {time.monotonic()-t0:.2f}s')
+          faulthandler.cancel_dump_traceback_later()
+
+          print('=== DIAG 2: add_remove_race ===')
+          faulthandler.dump_traceback_later(4.0, repeat=True, file=sys.stderr)
+          t0 = time.monotonic()
+          lg2 = Logger()
+          for r in range(30):
+              events = []
+              removed = threading.Event()
+              lock = threading.Lock()
+              def _sink(msg, ev=events, flg=removed, lk=lock):
+                  if flg.is_set():
+                      with lk:
+                          ev.append(msg)
+              s = lg2.add(_sink, level='INFO', format='{message}')
+              stop = threading.Event()
+              def _writer(st=stop):
+                  while not st.is_set():
+                      lg2.info('race')
+              t = threading.Thread(target=_writer, daemon=True)
+              t.start()
+              lg2.remove(s)
+              removed.set()
+              stop.set()
+              t.join(timeout=2.0)
+              print(f'round {r} done at {time.monotonic()-t0:.2f}s alive={t.is_alive()}')
+          faulthandler.cancel_dump_traceback_later()
+          "
+
+  diag-pypy-windows:
+    name: Diag PyPy Windows unicode gzip
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v7
+        id: py
+        with:
+          python-version: "pypy-3.11"
+      - name: Build and inspect unicode gzip directory
+        shell: bash
+        env:
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: |
+          uv sync --no-dev --python "$UV_PYTHON"
+          uv pip install --python "$UV_PYTHON" maturin
+          uv run --no-sync maturin develop --release
+          uv run --no-sync python -u -c "
+          import glob, gzip, os, tempfile
+          from pathlib import Path
+          from logly import logger
+          with tempfile.TemporaryDirectory() as td:
+              nested = Path(td) / 'lög dir 🚀' / 'nested'
+              nested.mkdir(parents=True)
+              log_file = nested / 'app.log'
+              print('log_file:', repr(str(log_file)))
+              sid = logger.add(str(log_file), rotation='20 B', compression='gzip', level='DEBUG')
+              for i in range(20):
+                  logger.info(f'unicode path payload {i}')
+              logger.remove(sid)
+              print('os.listdir:', os.listdir(nested))
+              print('iterdir:', [p.name for p in nested.iterdir()])
+              print('path.glob:', list(nested.glob('*.gz')))
+              print('glob.glob:', glob.glob(str(nested / '*.gz')))
+              for name in os.listdir(nested):
+                  p = nested / name
+                  print('  entry:', repr(name), 'size:', p.stat().st_size)
+          "
+
+  diag-pypy-arm64:
+    name: Diag PyPy arm64 GC namer/rotation
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v7
+        id: py
+        with:
+          python-version: "pypy-3.11"
+      - name: Build and measure GC passes and RSS
+        shell: bash
+        env:
+          UV_PYTHON: ${{ steps.py.outputs.python-path }}
+        run: |
+          uv sync --no-dev --python "$UV_PYTHON"
+          uv pip install --python "$UV_PYTHON" maturin
+          uv run --no-sync maturin develop --release
+          uv run --no-sync python -u -c "
+          import gc, resource, tempfile, time, weakref
+          from pathlib import Path
+          from logly import Logger
+          def rss_mb(): return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+          with tempfile.TemporaryDirectory() as td:
+              tp = Path(td)
+              for role in ('namer', 'rotation'):
+                  lg = Logger()
+                  holder = [lg, bytearray(65536)]
+                  def make_cb(captured=holder, kind=role):
+                      def cb(*args):
+                          _ = captured
+                          return True if kind == 'rotation' else str(args[0])
+                      return cb
+                  cb = make_cb()
+                  wr_l, wr_c = weakref.ref(lg), weakref.ref(cb)
+                  if role == 'namer':
+                      lg.add(str(tp / 'n.log'), namer=cb, format='{message}')
+                  else:
+                      lg.add(str(tp / 'r.log'), rotation=cb, format='{message}')
+                  del lg, cb, holder, make_cb
+                  for p in range(1, 11):
+                      gc.collect()
+                      time.sleep(0.02)
+                      if wr_l() is None and wr_c() is None:
+                          print(f'{role}: collected at pass {p}')
+                          break
+                      print(f'{role}: pass {p} lg_alive={wr_l() is not None} cb_alive={wr_c() is not None}')
+              print('RSS before 200 cycles:', rss_mb(), 'MiB')
+              wrs = []
+              for i in range(200):
+                  lg = Logger()
+                  holder = [lg, bytearray(256 * 1024)]
+                  def make_cb(captured=holder):
+                      def cb(*args):
+                          _ = captured
+                          return True
+                      return cb
+                  cb = make_cb()
+                  wrs.append(weakref.ref(lg))
+                  lg.add(str(tp / f'r{i}.log'), rotation=cb, format='{message}')
+                  del lg, cb, holder, make_cb
+              for _ in range(10):
+                  gc.collect()
+                  time.sleep(0.02)
+              alive = sum(1 for w in wrs if w() is not None)
+              print(f'200 rotation cycles: alive={alive}/200 RSS_after={rss_mb():.2f} MiB')
+          "
