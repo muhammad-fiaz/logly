@@ -72,6 +72,12 @@ pub trait Formatter: Send + Sync {
     fn format_styled(&self, record: &LogRecord, _colorize: bool) -> LoglyResult<String> {
         self.format(record)
     }
+
+    /// Returns `true` when this formatter always emits `record.message`
+    /// verbatim (with no template prefix, suffix, or metadata tokens).
+    fn is_plain_message_only(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -523,6 +529,9 @@ impl TemplateFormatter {
 }
 
 impl Formatter for TemplateFormatter {
+    fn is_plain_message_only(&self) -> bool {
+        self.plain_message_only
+    }
     fn format(&self, record: &LogRecord) -> LoglyResult<String> {
         Ok(self.render_compiled(record, None))
     }

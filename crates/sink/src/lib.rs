@@ -73,6 +73,12 @@ pub trait Sink: Send + Sync {
         Ok(())
     }
 
+    /// Returns `true` when [`handle`](Self::handle) never blocks on I/O,
+    /// mutexes held by Python callbacks, or backpressure waits.
+    fn is_nonblocking(&self) -> bool {
+        false
+    }
+
     /// Flushes buffered data.
     ///
     /// Override this if the sink buffers writes (e.g., file or network sinks).
@@ -567,6 +573,10 @@ impl EnqueueSink {
 impl Sink for EnqueueSink {
     fn handle(&self, record: &LogRecord) -> LoglyResult<()> {
         self.worker.send(record.clone())
+    }
+
+    fn is_nonblocking(&self) -> bool {
+        true
     }
 
     fn flush(&self) -> LoglyResult<()> {

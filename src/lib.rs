@@ -264,9 +264,50 @@ struct PyObjectSink {
     colorize: bool,
     has_write_record: bool,
     is_callable: bool,
+    plain_min_priority: Option<u16>,
 }
 
 impl PyObjectSink {
+    fn try_handle_plain_with_py(
+        &self,
+        py: Python<'_>,
+        priority: u16,
+        message: &str,
+    ) -> Option<Result<(), LoglyError>> {
+        let min_prio = self.plain_min_priority?;
+        if priority < min_prio {
+            return Some(Ok(()));
+        }
+        thread_local! {
+            static PLAIN_BUF: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+        }
+        let py_line = if message.ends_with('\n') {
+            pyo3::types::PyString::new(py, message)
+        } else {
+            PLAIN_BUF.with(|cell| {
+                let mut buf = cell.borrow_mut();
+                buf.clear();
+                buf.reserve(message.len() + 1);
+                buf.push_str(message);
+                buf.push('\n');
+                pyo3::types::PyString::new(py, buf.as_str())
+            })
+        };
+        if self.is_callable {
+            if let Some(py_sink_obj) = self.sink.clone_ref(py)
+                && let Err(error) = py_sink_obj.bind(py).call1((py_line,))
+            {
+                eprintln!("logly: python sink raised {error}");
+            }
+        } else if let Some(ref write_slot) = self.write_method
+            && let Some(write_obj) = write_slot.clone_ref(py)
+            && let Err(error) = write_obj.bind(py).call1((py_line,))
+        {
+            eprintln!("logly: python sink raised {error}");
+        }
+        Some(Ok(()))
+    }
+
     fn handle_with_py(&self, py: Python<'_>, record: &record::LogRecord) -> Result<(), LoglyError> {
         if !self.filter.accept(record) {
             return Ok(());
@@ -1031,6 +1072,7 @@ impl PyLogger {
         let min_priority = level_obj.priority();
         let mut py_slots_for_sink: Vec<Arc<PySlot>> = Vec::new();
         let level_filter: Arc<dyn filter::Filter> = Arc::new(LevelFilter::new(level_obj));
+        let has_custom_filter = filter.is_some();
         let custom_filter = resolve_filter(py, filter, &mut py_slots_for_sink)?;
         let filter_chain: Box<dyn filter::Filter> =
             Box::new(filter::FilterChain::all(vec![level_filter, custom_filter]));
@@ -1237,14 +1279,26 @@ impl PyLogger {
             };
             let slot = PySlot::new(sink);
             py_slots_for_sink.push(Arc::clone(&slot));
+            let colorize_val = colorize.unwrap_or(false);
+            let plain_min_priority = if !has_custom_filter
+                && !colorize_val
+                && !has_write_record
+                && (write_method.is_some() || is_callable)
+                && formatter.is_plain_message_only()
+            {
+                Some(min_priority)
+            } else {
+                None
+            };
             let py_sink = Arc::new(PyObjectSink {
                 sink: slot,
                 write_method,
                 formatter,
                 filter: filter_chain,
-                colorize: colorize.unwrap_or(false),
+                colorize: colorize_val,
                 has_write_record,
                 is_callable,
+                plain_min_priority,
             });
             if !enqueue && patch.is_none() {
                 direct_py_sink = Some(Arc::clone(&py_sink));
@@ -1390,6 +1444,9 @@ impl PyLogger {
         let fast_sink = self.single_py_sink.read().ok().and_then(|g| g.clone());
         if let Some(py_sink) = fast_sink {
             let lvl = levels::level(level).map_err(to_py_error)?;
+            if let Some(res) = py_sink.try_handle_plain_with_py(py, lvl.priority(), message) {
+                return res.map_err(to_py_error);
+            }
             let mut record = record::LogRecord::builder(lvl, message).name(name).build();
             record.elapsed_secs =
                 Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
@@ -1407,6 +1464,9 @@ impl PyLogger {
         let mut record = record::LogRecord::builder(lvl, message).name(name).build();
         record.elapsed_secs =
             Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
+        if sinks.iter().all(|s| sink::Sink::is_nonblocking(s.as_ref())) {
+            return engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error);
+        }
         py.detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error))
     }
 
@@ -1444,6 +1504,9 @@ impl PyLogger {
             .sink_snapshot();
         if sinks.is_empty() {
             return Ok(());
+        }
+        if sinks.iter().all(|s| sink::Sink::is_nonblocking(s.as_ref())) {
+            return engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error);
         }
         py.detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error))
     }
