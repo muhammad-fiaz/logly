@@ -419,11 +419,12 @@ jobs:
         shell: bash
         env:
           UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          PY_SPEC: ${{ matrix.python-version }}
         run: |
           uv run --no-sync python -c "import sys, platform; print(sys.implementation.name, sys.executable, sys.version, platform.machine())"
           uv sync --no-dev --python "$UV_PYTHON"
           uv pip install --python "$UV_PYTHON" maturin pytest pytest-cov
-          if [[ "${{ matrix.python-version }}" == graalpy* ]]; then
+          if [[ "$PY_SPEC" == graalpy* ]]; then
             uv run --no-sync maturin build --release --out dist -i "$UV_PYTHON"
             uv pip install --python "$UV_PYTHON" --force-reinstall dist/*.whl
           else
