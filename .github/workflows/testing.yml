@@ -292,7 +292,7 @@ jobs:
           args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility off
       - name: Run pytest in linux/386 container
         run: |
-          docker run --rm --platform linux/386 \
+          docker run --rm --network host --platform linux/386 \
             -v "$PWD:/work" -w /work \
             "python:${{ matrix.python.version }}-slim" \
             bash -c "

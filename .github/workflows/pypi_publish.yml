@@ -350,7 +350,7 @@ jobs:
           args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility manylinux_2_28
       - name: Smoke test wheel
         run: |
-          docker run --rm --platform "${{ matrix.platform }}" \
+          docker run --rm --network host --platform "${{ matrix.platform }}" \
             -v "$PWD/dist:/dist:ro" \
             "${{ matrix.container }}" \
             bash -c "
@@ -499,7 +499,7 @@ jobs:
       - name: Build musl s390x wheel (container edge toolchain)
         if: matrix.arch == 's390x'
         run: |
-          docker run --rm --platform "${{ matrix.platform }}" \
+          docker run --rm --network host --platform "${{ matrix.platform }}" \
             -v "$PWD:/work" -w /work \
             "${{ matrix.container }}" \
             sh -c "
@@ -513,7 +513,7 @@ jobs:
             "
       - name: Smoke test wheel
         run: |
-          docker run --rm --platform "${{ matrix.platform }}" \
+          docker run --rm --network host --platform "${{ matrix.platform }}" \
             -v "$PWD/dist:/dist:ro" \
             "${{ matrix.container }}" \
             bash -c "
