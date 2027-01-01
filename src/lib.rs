@@ -225,50 +225,60 @@ fn update_record_from_py_dict(
 
 /// Shared, GC-clearable slot for a Python object retained by a sink.
 ///
-/// On CPython, `PyLogger::__traverse__` and `PyLogger::__clear__` discover and
+/// On `CPython`, `PyLogger::__traverse__` and `PyLogger::__clear__` discover and
 /// break reference cycles across sinks, formatters, filters, patchers, namers,
 /// and rotation predicates without leaking `pyo3` into the pure-Rust crates.
-/// On PyPy and GraalPy, tracing GCs do not traverse C-API `tp_traverse`/
+/// On `PyPy` and `GraalPy`, tracing GCs do not traverse C-API `tp_traverse`/
 /// `tp_clear` hooks inside Rust allocations, so weak references are stored
 /// whenever the target is weakrefable (while Python's `Logger._sink_configs`
 /// holds the strong reference visible to the tracing GC).
 enum SlotRef {
     Strong(Py<PyAny>),
-    #[cfg(any(PyPy, GraalPy))]
     Weak(Py<PyAny>),
+}
+
+fn is_non_cpython(py: Python<'_>) -> bool {
+    static NON_CPYTHON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NON_CPYTHON.get_or_init(|| {
+        py.import("sys")
+            .and_then(|s| s.getattr("implementation"))
+            .and_then(|i| i.getattr("name"))
+            .and_then(|n| n.extract::<String>())
+            .is_ok_and(|name| name != "cpython")
+    })
 }
 
 struct PySlot(Mutex<Option<SlotRef>>);
 
 impl PySlot {
     fn new(obj: Py<PyAny>) -> Arc<Self> {
-        #[cfg(any(PyPy, GraalPy))]
         let slot_ref = Python::attach(|py| {
-            let weakref_mod = py.import("weakref").ok();
-            let weak = weakref_mod
+            if !is_non_cpython(py) {
+                return SlotRef::Strong(obj);
+            }
+            let weak = py
+                .import("weakref")
+                .ok()
                 .and_then(|m| m.getattr("ref").ok())
                 .and_then(|ref_fn| ref_fn.call1((obj.bind(py),)).ok())
-                .map(|w| w.unbind());
+                .map(pyo3::Bound::unbind);
             match weak {
                 Some(w) => SlotRef::Weak(w),
                 None => SlotRef::Strong(obj),
             }
         });
-        #[cfg(not(any(PyPy, GraalPy)))]
-        let slot_ref = SlotRef::Strong(obj);
         Arc::new(Self(Mutex::new(Some(slot_ref))))
     }
 
     fn clone_ref(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.0.lock().ok().and_then(|guard| match guard.as_ref()? {
             SlotRef::Strong(obj) => Some(obj.clone_ref(py)),
-            #[cfg(any(PyPy, GraalPy))]
             SlotRef::Weak(wref) => wref
                 .bind(py)
                 .call0()
                 .ok()
                 .filter(|v| !v.is_none())
-                .map(|v| v.unbind()),
+                .map(pyo3::Bound::unbind),
         })
     }
 
@@ -278,7 +288,6 @@ impl PySlot {
         {
             match slot_ref {
                 SlotRef::Strong(obj) => visitor.call(obj)?,
-                #[cfg(any(PyPy, GraalPy))]
                 SlotRef::Weak(wref) => visitor.call(wref)?,
             }
         }
@@ -291,9 +300,7 @@ impl PySlot {
             .ok()
             .and_then(|mut guard| guard.take())
             .map(|slot_ref| match slot_ref {
-                SlotRef::Strong(obj) => obj,
-                #[cfg(any(PyPy, GraalPy))]
-                SlotRef::Weak(wref) => wref,
+                SlotRef::Strong(obj) | SlotRef::Weak(obj) => obj,
             })
     }
 }
@@ -420,12 +427,12 @@ impl sink::Sink for PyObjectSink {
                 }
             } else if let Some(ref write_slot) = self.write_method
                 && let Some(write_obj) = write_slot.clone_ref(py)
-                && let Err(error) = write_obj.bind(py).call1((line,))
+                && let Err(error) = write_obj.bind(py).call1((line.as_str(),))
             {
                 eprintln!("logly: python sink raised {error}");
             } else if self.write_method.is_none()
                 && let Some(py_sink_obj) = self.sink.clone_ref(py)
-                && let Err(error) = py_sink_obj.bind(py).call_method1("write", (line,))
+                && let Err(error) = py_sink_obj.bind(py).call_method1("write", (line.as_str(),))
             {
                 eprintln!("logly: python sink raised {error}");
             }
@@ -1315,7 +1322,7 @@ impl PyLogger {
                 .getattr("write_record")
                 .is_ok_and(|attr| attr.is_callable());
             let is_callable = sink_bound.is_callable();
-            let write_method = if cfg!(any(PyPy, GraalPy)) || has_write_record || is_callable {
+            let write_method = if is_non_cpython(py) || has_write_record || is_callable {
                 None
             } else {
                 sink_bound.getattr("write").ok().map(|m| {
