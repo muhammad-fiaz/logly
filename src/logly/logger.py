@@ -227,8 +227,13 @@ def _after_fork_child() -> None:
     _enqueue_registry.clear()
     rebuilt: dict[int, _Logger] = {}
     rebuilt_primaries: set[int] = set()
+    # Keep replaced native engines alive during the loop so id() cannot be
+    # reused while mapping bound loggers that share the same pre-fork engine.
+    old_natives: list[_Logger] = []
     for log in list(_all_loggers):
-        old_id = id(log._native)
+        old_native = log._native
+        old_id = id(old_native)
+        old_natives.append(old_native)
         new_native = rebuilt.get(old_id)
         if new_native is None:
             new_native = _Logger()
@@ -245,11 +250,15 @@ def _after_fork_child() -> None:
         log._async_sinks = {}
         log._async_lock = threading.Lock()
         for reinstall_sink, cfg in configs:
+            # Avoid truncating the parent's log file when re-adding in a child.
+            if cfg.get("mode") == "w":
+                cfg = {**cfg, "mode": "a"}
             try:
                 log.add(reinstall_sink, **cfg)
             except Exception:
                 pass
         log._refresh_sink_flags()
+    old_natives.clear()
 
 
 atexit.register(_drain_enqueue_loggers)

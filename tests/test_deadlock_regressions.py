@@ -324,6 +324,8 @@ def test_async_event_loop_concurrent_logging() -> None:
 def test_fork_child_can_log_cleanly(tmp_path: Path) -> None:
     if not hasattr(os, "fork"):
         return
+    import signal
+
     out = tmp_path / "fork.log"
     lg = Logger()
     lg.add(str(out), level="INFO", format="{message}", enqueue=True)
@@ -335,7 +337,19 @@ def test_fork_child_can_log_cleanly(tmp_path: Path) -> None:
         child_lg.info("child-ok")
         child_lg.remove()
         os._exit(0)
-    _, status = os.waitpid(pid, 0)
+    deadline = time.monotonic() + 10.0
+    wnohang: int = getattr(os, "WNOHANG", 0)
+    status: int | None = None
+    while time.monotonic() < deadline:
+        waited, st = os.waitpid(pid, wnohang)
+        if waited == pid:
+            status = st
+            break
+        time.sleep(0.02)
+    if status is None:
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        os.waitpid(pid, 0)
+        pytest.fail("forked child hung and was killed after 10s")
     lg.complete()
     lg.remove()
     assert status == 0

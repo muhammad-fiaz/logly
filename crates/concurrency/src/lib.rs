@@ -94,6 +94,7 @@ pub struct BackgroundWorker<T: Send + 'static> {
     pending_changed: Arc<Condvar>,
     dropped: Arc<AtomicU64>,
     worker_thread_id: Arc<OnceLock<thread::ThreadId>>,
+    owner_pid: u32,
 }
 
 impl<T: Send + 'static> BackgroundWorker<T> {
@@ -176,7 +177,12 @@ impl<T: Send + 'static> BackgroundWorker<T> {
             pending_changed,
             dropped,
             worker_thread_id,
+            owner_pid: std::process::id(),
         }
+    }
+
+    fn is_forked_child(&self) -> bool {
+        std::process::id() != self.owner_pid
     }
 
     fn enqueue_inner(&self, message: T, allow_block: bool) -> LoglyResult<()> {
@@ -287,6 +293,9 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     /// Returns immediately when called from the worker thread itself to avoid
     /// a self-deadlock (e.g. a sink invoking `logger.complete()`).
     pub fn wait_empty(&self) {
+        if self.is_forked_child() {
+            return;
+        }
         if self.worker_thread_id.get() == Some(&thread::current().id()) {
             return;
         }
@@ -305,6 +314,9 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     }
 
     fn close_queue(&self) {
+        if self.is_forked_child() {
+            return;
+        }
         let (lock, not_empty, not_full) = &*self.queue;
         if let Ok(mut state) = lock.lock() {
             state.closed = true;
@@ -319,6 +331,12 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     ///
     /// Returns a [`LoglyError::Concurrency`] if the worker thread panics.
     pub fn shutdown(mut self) -> LoglyResult<()> {
+        if self.is_forked_child() {
+            // The worker thread does not exist in a forked child; detach
+            // without calling pthread_join (UB/deadlock) or locking queue.
+            let _ = self.handle.take();
+            return Ok(());
+        }
         self.close_queue();
         if let Some(handle) = self.handle.take()
             && self.worker_thread_id.get() != Some(&thread::current().id())
@@ -401,6 +419,12 @@ impl<T: Send + 'static> BackgroundWorker<T> {
 
 impl<T: Send + 'static> Drop for BackgroundWorker<T> {
     fn drop(&mut self) {
+        if self.is_forked_child() {
+            // The worker thread does not exist in a forked child; detach
+            // without calling pthread_join (UB/deadlock) or locking queue.
+            let _ = self.handle.take();
+            return;
+        }
         if self.handle.is_some() {
             self.close_queue();
             if let Some(handle) = self.handle.take()
@@ -659,5 +683,21 @@ mod tests {
         assert_eq!(worker.pending_count(), 0);
         assert_eq!(*seen.lock().unwrap(), (0..100).collect::<Vec<_>>());
         worker.shutdown().unwrap();
+    }
+
+    #[test]
+    fn forked_child_skips_join_and_queue_lock() {
+        let mut worker = BackgroundWorker::new(4, Backpressure::Block, |()| {});
+        // Simulate a forked child process where owner_pid differs.
+        worker.owner_pid = worker.owner_pid.wrapping_add(1);
+        assert!(worker.is_forked_child());
+        worker.pending.store(1, Ordering::Release);
+        // Must return immediately without waiting on pending or locking queue.
+        worker.wait_empty();
+        worker.close_queue();
+        let queue = Arc::clone(&worker.queue);
+        worker.shutdown().unwrap();
+        // Queue must still be open because close_queue was skipped.
+        assert!(!queue.0.lock().unwrap().closed);
     }
 }

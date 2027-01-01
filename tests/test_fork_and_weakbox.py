@@ -8,9 +8,12 @@ import io
 import multiprocessing
 import os
 import threading
+import time
 import weakref
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from logly import Logger
 
@@ -131,6 +134,8 @@ def test_repeated_add_remove_non_weakrefable_releases_boxes() -> None:
 def test_fork_rebuilds_workers_without_duplicates_or_loss(tmp_path: Path) -> None:
     if not hasattr(os, "fork"):
         return
+    import signal
+
     shared_log = tmp_path / "fork_shared.log"
     lg = Logger()
     lg.add(str(shared_log), level="INFO", format="{message}", enqueue=True)
@@ -144,7 +149,19 @@ def test_fork_rebuilds_workers_without_duplicates_or_loss(tmp_path: Path) -> Non
         lg.complete()
         os._exit(0)
 
-    _, status = os.waitpid(pid, 0)
+    deadline = time.monotonic() + 10.0
+    wnohang: int = getattr(os, "WNOHANG", 0)
+    status: int | None = None
+    while time.monotonic() < deadline:
+        waited, st = os.waitpid(pid, wnohang)
+        if waited == pid:
+            status = st
+            break
+        time.sleep(0.02)
+    if status is None:
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        os.waitpid(pid, 0)
+        pytest.fail("forked child hung and was killed after 10s")
     assert status == 0
     for i in range(10):
         lg.info(f"parent-post-{i}")
