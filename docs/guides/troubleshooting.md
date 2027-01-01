@@ -270,19 +270,6 @@ print(f"Context: {logger._context}")
 print(f"Level: {logger._level}")
 ```
 
-## Known limitations
-
-- **`filtered_out` call overhead:** `Logger.info()` stays a pure-Python
-  wrapper to preserve introspection and subclassing. Under
-  `#![forbid(unsafe_code)]`, a 0-arg PyO3 boundary call already costs ~49.4 ns,
-  so pure C `METH_FASTCALL` loggers are faster on filtered-out calls
-  (`103.6 ns` vs `59.2 ns` on CPython 3.12.16 Windows 11). Exception formatting
-  is handled by `_format_exception_fast()` (`8.7 µs`, 4.7× faster than
-  `picologging`). See [Comparison](../comparison.md).
-- **Signal safety:** Python signal handlers should avoid heavy I/O or calling
-  `complete()`/`remove()` on loggers whose locks may already be held on the
-  interrupted thread.
-
 ## Unsupported targets
 
 The following targets are not built or published as prebuilt wheels (users on
