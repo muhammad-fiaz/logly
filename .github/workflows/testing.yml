@@ -290,15 +290,19 @@ jobs:
           target: i686-unknown-linux-gnu
           container: off
           args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility off
+      - name: Download test wheels on host
+        run: |
+          mkdir -p wheelhouse
+          "${{ steps.setup-python.outputs.python-path }}" -m pip download --only-binary=:all: -d wheelhouse pytest typing_extensions
       - name: Run pytest in linux/386 container
         run: |
-          docker run --rm --network host --platform linux/386 \
+          docker run --rm --platform linux/386 \
             -v "$PWD:/work" -w /work \
             "python:${{ matrix.python.version }}-slim" \
             bash -c "
               set -e
               python -c 'import sys, struct, platform; print(sys.version, struct.calcsize(\"P\")*8, platform.machine())'
-              python -m pip install --no-cache-dir dist/*.whl pytest pytest-cov
+              python -m pip install --no-index --find-links=wheelhouse dist/*.whl pytest typing_extensions
               python -m pytest --no-cov
             "
 

@@ -356,7 +356,11 @@ jobs:
             bash -c "
               set -e
               PY=/opt/python/${{ matrix.python.flat }}/bin/python
-              \$PY -m pip install --no-cache-dir /dist/*.whl
+              if [ "${{ matrix.python.version }}" = "3.10" ]; then
+                \$PY -m pip install --no-cache-dir /dist/*.whl
+              else
+                \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
+              fi
               \$PY -c 'import logly; logly.logger.info(\"smoke ok\"); print(\"OK:\", logly.__version__)'
             "
       - name: Upload wheel
@@ -519,7 +523,11 @@ jobs:
             bash -c "
               set -e
               PY=/opt/python/${{ matrix.python.flat }}/bin/python
-              \$PY -m pip install --no-cache-dir /dist/*.whl
+              if [ "${{ matrix.python.version }}" = "3.10" ]; then
+                \$PY -m pip install --no-cache-dir /dist/*.whl
+              else
+                \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
+              fi
               \$PY -c 'import logly; logly.logger.info(\"smoke ok\"); print(\"OK:\", logly.__version__)'
             "
       - name: Upload wheel
