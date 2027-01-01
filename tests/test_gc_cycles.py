@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gc
 import io
-import sys
 import weakref
 from pathlib import Path
 from typing import Any
@@ -12,11 +11,6 @@ from typing import Any
 import pytest
 
 from logly import Logger
-
-pytestmark = pytest.mark.skipif(
-    sys.implementation.name != "cpython",
-    reason="tp_traverse/tp_clear cycle collection through Py<PyAny> slots is CPython-specific",
-)
 
 
 class _CyclicSink:
