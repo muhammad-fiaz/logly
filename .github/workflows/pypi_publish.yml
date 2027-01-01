@@ -3,8 +3,6 @@ name: PyPI Publish
 on:
   release:
     types: [published]
-  push:
-    branches: [dev]
   workflow_dispatch:
 
 permissions:
