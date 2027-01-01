@@ -605,6 +605,20 @@ class Logger:
         self._min_level_ref: list[int | None] = [self._native.min_level()]
         self._needs_caller_ref: list[bool] = [True]
         self._needs_thread_ref: list[bool] = [True]
+        self._simple_sink_ref: list[bool] = [False]
+        self._is_plain_opts: bool = (
+            not self._patchers
+            and self._options.exception is None
+            and not self._options.raw
+            and not self._options.record
+            and not self._options.colors
+            and not self._options.lazy
+        )
+        self._bound_str: dict[str, str] | None = (
+            {k: str(v) for k, v in self._bound.items()}
+            if self._bound and all(type(v) is str for v in self._bound.values())
+            else None
+        )
         self._refresh_sink_flags()
 
     def _refresh_sink_flags(self) -> None:
@@ -612,9 +626,11 @@ class Logger:
         if not self._sink_configs:
             self._needs_caller_ref[0] = False
             self._needs_thread_ref[0] = False
+            self._simple_sink_ref[0] = False
             return
         needs_caller = False
         needs_thread = False
+        has_level_or_record = bool(self._level_sink_ids)
         for _sink, cfg in self._sink_configs.values():
             if (
                 cfg.get("serialize")
@@ -626,6 +642,7 @@ class Logger:
             ):
                 needs_caller = True
                 needs_thread = True
+                has_level_or_record = True
                 break
             fmt = cfg.get("format")
             if fmt is None:
@@ -636,10 +653,13 @@ class Logger:
                     needs_caller = True
                 if "{thread" in fmt:
                     needs_thread = True
+                if "{process" in fmt:
+                    has_level_or_record = True
                 if needs_caller and needs_thread:
                     break
         self._needs_caller_ref[0] = needs_caller
         self._needs_thread_ref[0] = needs_thread
+        self._simple_sink_ref[0] = not needs_caller and not needs_thread and not has_level_or_record
 
     def add(
         self,
@@ -1264,6 +1284,14 @@ class Logger:
             backtrace=backtrace,
             diagnose=diagnose,
         )
+        clone._is_plain_opts = (
+            not clone._patchers
+            and exception is None
+            and not raw
+            and not record
+            and not (colors or ansi)
+            and not lazy
+        )
         return clone
 
     def bind(self, **kwargs: object) -> Self:
@@ -1286,6 +1314,11 @@ class Logger:
         """
         clone = self._clone()
         clone._bound = {**self._bound, **kwargs}
+        clone._bound_str = (
+            {k: str(v) for k, v in clone._bound.items()}
+            if clone._bound and all(type(v) is str for v in clone._bound.values())
+            else None
+        )
         return clone
 
     @contextmanager
@@ -1350,6 +1383,7 @@ class Logger:
         """
         clone = self._clone()
         clone._patchers = (*self._patchers, patcher)
+        clone._is_plain_opts = False
         return clone
 
     def level(
@@ -1501,9 +1535,15 @@ class Logger:
 
         if extra is not None:
             self._bound.update(extra)
+            self._bound_str = (
+                {k: str(v) for k, v in self._bound.items()}
+                if self._bound and all(type(v) is str for v in self._bound.values())
+                else None
+            )
 
         if patcher is not None:
             self._patchers = (*self._patchers, patcher)
+            self._is_plain_opts = False
 
         if activation is not None:
             for name_pattern, active in activation:
@@ -1763,13 +1803,14 @@ class Logger:
             # itself is only built when something can observe it (patchers
             # or opt(record=True)).
             if isinstance(exc_opt, BaseException):
-                tb_text = "".join(
-                    traceback.format_exception(type(exc_opt), exc_opt, exc_opt.__traceback__)
-                )
-                if self._patchers or opts.record:
-                    exc_tuple = (type(exc_opt), exc_opt, tb_text)
-                if opts.backtrace:
-                    exc_text = tb_text
+                need_tb = opts.backtrace or bool(self._patchers) or opts.record
+                if need_tb:
+                    tb_text = "".join(
+                        traceback.format_exception(type(exc_opt), exc_opt, exc_opt.__traceback__)
+                    )
+                    if self._patchers or opts.record:
+                        exc_tuple = (type(exc_opt), exc_opt, tb_text)
+                    exc_text = tb_text if opts.backtrace else format_exception_text(exc_opt, False)
                 else:
                     exc_text = format_exception_text(exc_opt, False)
                 if opts.diagnose and exc_opt.__traceback__ is not None:
@@ -1937,7 +1978,7 @@ class Logger:
                 module=module_val,
                 thread_name=thread_name,
                 process_id=process_id,
-                extra=extra_str_map,
+                extra=extra_str_map if extra_str_map else None,
                 exception=exc_text,
                 colors=opts.colors,
             )
@@ -1965,6 +2006,21 @@ class Logger:
             return record_dict
         return None
 
+    def _dispatch_fast(self, level: str, message: str, args: tuple[object, ...]) -> None:
+        try:
+            rendered = message.format(*args) if args else message
+            bound_str = self._bound_str
+            if bound_str is not None:
+                self._native.log_ctx(level, rendered, self._name, bound_str)
+            elif not self._bound:
+                self._native.log_plain(level, rendered, self._name)
+            else:
+                self._native.log_ctx(
+                    level, rendered, self._name, {k: str(v) for k, v in self._bound.items()}
+                )
+        except UnicodeEncodeError:
+            self.log(level, message, *args)
+
     def trace(self, message: object, *args: object, **kwargs: object) -> None:
         """Log a message at TRACE level (most verbose).
 
@@ -1978,6 +2034,16 @@ class Logger:
             if not self._options.record:
                 return
         elif 5 < min_level:
+            return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("TRACE", message, args)
             return
         self.log("TRACE", message, *args, **kwargs)
 
@@ -1995,6 +2061,16 @@ class Logger:
                 return
         elif 10 < min_level:
             return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("DEBUG", message, args)
+            return
         self.log("DEBUG", message, *args, **kwargs)
 
     def info(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2011,6 +2087,28 @@ class Logger:
                 return
         elif 20 < min_level:
             return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            try:
+                rendered = message.format(*args) if args else message
+                bound_str = self._bound_str
+                if bound_str is not None:
+                    self._native.log_ctx("INFO", rendered, self._name, bound_str)
+                elif not self._bound:
+                    self._native.log_plain("INFO", rendered, self._name)
+                else:
+                    self._native.log_ctx(
+                        "INFO", rendered, self._name, {k: str(v) for k, v in self._bound.items()}
+                    )
+                return
+            except UnicodeEncodeError:
+                pass
         self.log("INFO", message, *args, **kwargs)
 
     def notice(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2026,6 +2124,16 @@ class Logger:
             if not self._options.record:
                 return
         elif 25 < min_level:
+            return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("NOTICE", message, args)
             return
         self.log("NOTICE", message, *args, **kwargs)
 
@@ -2043,6 +2151,16 @@ class Logger:
                 return
         elif 30 < min_level:
             return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("SUCCESS", message, args)
+            return
         self.log("SUCCESS", message, *args, **kwargs)
 
     def warning(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2058,6 +2176,16 @@ class Logger:
             if not self._options.record:
                 return
         elif 40 < min_level:
+            return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("WARNING", message, args)
             return
         self.log("WARNING", message, *args, **kwargs)
 
@@ -2075,6 +2203,16 @@ class Logger:
                 return
         elif 40 < min_level:
             return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("WARNING", message, args)
+            return
         self.log("WARNING", message, *args, **kwargs)
 
     def error(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2090,6 +2228,16 @@ class Logger:
             if not self._options.record:
                 return
         elif 50 < min_level:
+            return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("ERROR", message, args)
             return
         self.log("ERROR", message, *args, **kwargs)
 
@@ -2151,6 +2299,16 @@ class Logger:
                 return
         elif 55 < min_level:
             return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("FAIL", message, args)
+            return
         self.log("FAIL", message, *args, **kwargs)
 
     def critical(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2167,6 +2325,16 @@ class Logger:
                 return
         elif 60 < min_level:
             return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("CRITICAL", message, args)
+            return
         self.log("CRITICAL", message, *args, **kwargs)
 
     def fatal(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2182,6 +2350,16 @@ class Logger:
             if not self._options.record:
                 return
         elif 70 < min_level:
+            return
+        if (
+            self._simple_sink_ref[0]
+            and self._is_plain_opts
+            and not kwargs
+            and not self._disabled
+            and _context.get() is None
+            and type(message) is str
+        ):
+            self._dispatch_fast("FATAL", message, args)
             return
         self.log("FATAL", message, *args, **kwargs)
 
@@ -2223,6 +2401,9 @@ class Logger:
         clone._min_level_ref = self._min_level_ref
         clone._needs_caller_ref = self._needs_caller_ref
         clone._needs_thread_ref = self._needs_thread_ref
+        clone._simple_sink_ref = self._simple_sink_ref
+        clone._is_plain_opts = self._is_plain_opts
+        clone._bound_str = self._bound_str
         clone._async_futures = self._async_futures
         clone._async_sinks = self._async_sinks
         clone._async_lock = self._async_lock
@@ -2265,6 +2446,7 @@ class Logger:
         clone._min_level_ref = [clone._native.min_level()]
         clone._needs_caller_ref = [True]
         clone._needs_thread_ref = [True]
+        clone._simple_sink_ref = [False]
         clone._refresh_sink_flags()
         memo[id(self)] = clone
         return clone
