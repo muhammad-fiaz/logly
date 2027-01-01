@@ -294,7 +294,7 @@ jobs:
           "${{ steps.setup-python.outputs.python-path }}" -m pip download --only-binary=:all: -d wheelhouse pytest typing_extensions
       - name: Run pytest in linux/386 container
         run: |
-          docker run --rm --platform linux/386 \
+          docker run --rm --security-opt seccomp=unconfined --platform linux/386 \
             -v "$PWD:/work" -w /work \
             "python:${{ matrix.python.version }}-slim" \
             bash -c "
