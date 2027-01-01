@@ -111,6 +111,48 @@ _BUILTIN_LEVEL_PRIORITY: Final[dict[str, int]] = {
 # the map is cleared in fork children (which must configure their own
 # sinks; a copied worker has no live thread behind it).
 _enqueue_registry: weakref.WeakKeyDictionary[Logger, int] = weakref.WeakKeyDictionary()
+_all_loggers: weakref.WeakSet[Logger] = weakref.WeakSet()
+_IS_NON_CPYTHON = sys.implementation.name != "cpython"
+
+
+class _RefBox:
+    """Weakrefable callable proxy for non-weakrefable targets (e.g. bound methods, partial)."""
+
+    __slots__ = ("__weakref__", "_target")
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        return self._target(*args, **kwargs)  # type: ignore[operator]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._target, name)
+
+
+class _StreamBox:
+    """Weakrefable attribute proxy for non-weakrefable, non-callable streams."""
+
+    __slots__ = ("__weakref__", "_target")
+
+    def __init__(self, target: object) -> None:
+        self._target = target
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._target, name)
+
+
+def _wrap_for_native(obj: object, boxes: list[object]) -> object:
+    """Ensure non-CPython PySlot receives a weakrefable target owned by Python."""
+    if not _IS_NON_CPYTHON or obj is None or isinstance(obj, (str, bytes, Path, dict)):
+        return obj
+    try:
+        weakref.ref(obj)
+        return obj
+    except TypeError:
+        wrapped: object = _RefBox(obj) if callable(obj) else _StreamBox(obj)
+        boxes.append(wrapped)
+        return wrapped
 
 
 def _drain_enqueue_loggers() -> None:
@@ -125,16 +167,52 @@ def _drain_enqueue_loggers() -> None:
             pass
 
 
+def _before_fork() -> None:
+    """Flush pending native queues before fork so children do not duplicate records."""
+    for log in list(_all_loggers):
+        if log in _enqueue_registry:
+            try:
+                log._native.complete()
+            except Exception:
+                pass
+
+
 def _after_fork_child() -> None:
+    """Rebuild native engines, locks, and background workers in forked children."""
     global _PROCESS_ID
     _PROCESS_ID = os.getpid()
     _enqueue_registry.clear()
+    rebuilt: dict[int, _Logger] = {}
+    rebuilt_primaries: set[int] = set()
+    for log in list(_all_loggers):
+        old_id = id(log._native)
+        new_native = rebuilt.get(old_id)
+        if new_native is None:
+            new_native = _Logger()
+            rebuilt[old_id] = new_native
+        log._native = new_native
+        if old_id in rebuilt_primaries:
+            continue
+        rebuilt_primaries.add(old_id)
+        configs = list(log._sink_configs.values())
+        log._sink_configs.clear()
+        log._weak_boxes.clear()
+        log._level_sink_ids.clear()
+        log._async_futures = []
+        log._async_sinks = {}
+        log._async_lock = threading.Lock()
+        for reinstall_sink, cfg in configs:
+            try:
+                log.add(reinstall_sink, **cfg)
+            except Exception:
+                pass
+        log._refresh_sink_flags()
 
 
 atexit.register(_drain_enqueue_loggers)
 
 if hasattr(os, "register_at_fork"):  # Unix only; absent on Windows
-    os.register_at_fork(after_in_child=_after_fork_child)
+    os.register_at_fork(before=_before_fork, after_in_child=_after_fork_child)
 
 
 def _is_async_callable(obj: object) -> bool:
@@ -601,6 +679,7 @@ class Logger:
         self._sink_configs: dict[int, tuple[object, dict[str, Any]]] = (
             sink_configs if sink_configs is not None else {}
         )
+        self._weak_boxes: dict[int, list[object]] = {}
         self._level_sink_ids: set[int] = set()
         self._min_level_ref: list[int | None] = [self._native.min_level()]
         self._needs_caller_ref: list[bool] = [True]
@@ -620,6 +699,7 @@ class Logger:
             else None
         )
         self._refresh_sink_flags()
+        _all_loggers.add(self)
 
     def _refresh_sink_flags(self) -> None:
         self._min_level_ref[0] = self._native.min_level()
@@ -949,32 +1029,45 @@ class Logger:
             rust_sink = sink
             reinstall_sink = str(target)
 
+        native_boxes: list[object] = []
+        native_sink = _wrap_for_native(rust_sink, native_boxes)
+        native_format = _wrap_for_native(format, native_boxes) if callable(format) else format
+        native_filter = _wrap_for_native(filter, native_boxes) if callable(filter) else filter
+        native_patch = _wrap_for_native(patch, native_boxes) if patch is not None else None
+        native_namer = _wrap_for_native(namer, native_boxes) if namer is not None else None
+        native_rotation = (
+            _wrap_for_native(rotation, native_boxes) if callable(rotation) else rotation
+        )
+
         try:
             sink_id = self._native.add(
-                rust_sink,
+                native_sink,
                 level=level_name,
-                format=format,
+                format=cast("str | FormatterCallable | None", native_format),
                 colorize=colorize,
                 serialize=serialize,
                 pretty_json=pretty_json,
                 enqueue=enqueue,
                 enqueue_capacity=enqueue_capacity,
                 enqueue_policy=enqueue_policy,
-                rotation=rotation,
+                rotation=native_rotation,
                 retention=retention,
                 compression=compression,
-                namer=namer,
+                namer=cast("Callable[[str], str | os.PathLike[str]] | None", native_namer),
                 delay=delay,
                 watch=watch,
                 mode=mode,
                 encoding=encoding,
-                filter=filter,
-                patch=patch,
+                filter=native_filter,
+                patch=native_patch,
             )
         except Exception:
             if _async_meta is not None:
                 self._shutdown_async_loop(*_async_meta)
             raise
+
+        if native_boxes:
+            self._weak_boxes[sink_id] = native_boxes
 
         if _async_meta is not None:
             with self._async_lock:
@@ -1010,6 +1103,7 @@ class Logger:
                 "patch": patch,
                 "encoding": encoding,
                 "delay": delay,
+                "watch": watch,
                 "context": context,
                 "catch": catch,
                 "mode": mode,
@@ -1062,6 +1156,7 @@ class Logger:
             if handler_id is None:
                 removed_sinks = [sink for sink, _cfg in self._sink_configs.values()]
                 self._sink_configs.clear()
+                self._weak_boxes.clear()
                 self._level_sink_ids.clear()
                 removed_async = list(self._async_sinks.values())
                 self._async_sinks.clear()
@@ -1069,6 +1164,7 @@ class Logger:
                 removed_entry = self._sink_configs.pop(handler_id, None)
                 if removed_entry is not None:
                     removed_sinks.append(removed_entry[0])
+                self._weak_boxes.pop(handler_id, None)
                 self._level_sink_ids.discard(handler_id)
                 meta = self._async_sinks.pop(handler_id, None)
                 if meta is not None:
@@ -2433,6 +2529,7 @@ class Logger:
         )
         clone._start_time = self._start_time
         clone._disabled = self._disabled
+        clone._weak_boxes = self._weak_boxes
         clone._level_sink_ids = self._level_sink_ids
         clone._min_level_ref = self._min_level_ref
         clone._needs_caller_ref = self._needs_caller_ref
