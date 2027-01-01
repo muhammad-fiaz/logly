@@ -1104,22 +1104,31 @@ class Logger:
                 to_wait: list[
                     tuple[
                         concurrent.futures.Future[Any],
+                        asyncio.AbstractEventLoop,
                         threading.Thread | None,
                     ]
                 ] = []
                 for item in self._async_futures:
                     if id(item[1]) in removed_loop_ids:
-                        to_wait.append((item[0], item[3]))
+                        to_wait.append((item[0], item[1], item[3]))
                     else:
                         remaining.append(item)
                 self._async_futures[:] = remaining
             current = threading.current_thread()
-            for future, thread in to_wait:
-                if thread is not current:
+            try:
+                running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            for future, loop, thread in to_wait:
+                if thread is not current and loop is not running_loop:
                     try:
                         future.result()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        if sys.stderr is not None:
+                            try:
+                                print(f"logly: async sink raised {exc}", file=sys.stderr)  # noqa: T201
+                            except Exception:
+                                pass
             for meta in removed_async:
                 self._shutdown_async_loop(*meta)
 
@@ -1136,14 +1145,22 @@ class Logger:
             self._async_futures.clear()
             active_loop_ids = {id(meta[0]) for meta in self._async_sinks.values()}
         current = threading.current_thread()
+        try:
+            running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
         owned_loops: list[tuple[asyncio.AbstractEventLoop, threading.Thread | None]] = []
         seen: set[int] = set()
         for future, loop, owns, thread in pending:
-            if thread is not current:
+            if thread is not current and loop is not running_loop:
                 try:
                     future.result()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    if sys.stderr is not None:
+                        try:
+                            print(f"logly: async sink raised {exc}", file=sys.stderr)  # noqa: T201
+                        except Exception:
+                            pass
             if owns and id(loop) not in active_loop_ids and id(loop) not in seen:
                 seen.add(id(loop))
                 owned_loops.append((loop, thread))
