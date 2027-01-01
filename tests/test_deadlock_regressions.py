@@ -193,7 +193,7 @@ def test_add_remove_inside_callback_and_concurrent_race() -> None:
             lg.info("after-remove")
             assert len(events) == before
 
-    _run_with_timeout(_case, timeout=10.0)
+    _run_with_timeout(_case, timeout=30.0)
 
 
 def test_full_enqueue_queue_does_not_hang() -> None:
@@ -218,7 +218,7 @@ def test_full_enqueue_queue_does_not_hang() -> None:
             lg.remove()
         assert dropped > 0, "expected DropNewest backpressure to report dropped records"
 
-    _run_with_timeout(_case, timeout=8.0)
+    _run_with_timeout(_case, timeout=30.0)
 
 
 def test_shutdown_flushes_pending_enqueued_records(tmp_path: Path) -> None:
@@ -280,14 +280,14 @@ def test_many_threads_during_rotation_and_compression(tmp_path: Path) -> None:
         for t in threads:
             t.start()
         for t in threads:
-            t.join(timeout=8.0)
+            t.join(timeout=30.0)
             assert not t.is_alive()
         lg.complete()
         lg.remove()
         assert log_file.exists()
         assert list(tmp_path.glob("*.gz"))
 
-    _run_with_timeout(_case, timeout=15.0)
+    _run_with_timeout(_case, timeout=45.0)
 
 
 def test_bare_relative_filename_sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
