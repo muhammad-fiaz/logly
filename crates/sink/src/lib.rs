@@ -192,6 +192,9 @@ pub type RotatedPathNamer = Arc<dyn Fn(&Path) -> PathBuf + Send + Sync>;
 pub struct FileSink {
     path: PathBuf,
     file: Mutex<Option<File>>,
+    /// Tracked byte size of the currently open file, avoiding per-write
+    /// `path.exists()` + `path.metadata()` syscalls under size rotation.
+    written_bytes: std::sync::atomic::AtomicU64,
     formatter: Box<dyn Formatter>,
     filter: Box<dyn Filter>,
     append: bool,
@@ -249,8 +252,8 @@ impl FileSink {
         watch: bool,
     ) -> LoglyResult<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = if delay {
-            None
+        let (file, initial_size) = if delay {
+            (None, 0)
         } else {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -261,11 +264,13 @@ impl FileSink {
                 .append(append)
                 .truncate(!append)
                 .open(&path)?;
-            Some(f)
+            let sz = f.metadata().map_or(0, |m| m.len());
+            (Some(f), sz)
         };
         Ok(Self {
             path,
             file: Mutex::new(file),
+            written_bytes: std::sync::atomic::AtomicU64::new(initial_size),
             formatter,
             filter,
             append,
@@ -376,6 +381,10 @@ impl FileSink {
             .append(self.append)
             .truncate(!self.append)
             .open(&self.path)?;
+        self.written_bytes.store(
+            f.metadata().map_or(0, |m| m.len()),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         **guard = Some(f);
 
         let mut artifact = rotated;
@@ -446,34 +455,51 @@ impl Sink for FileSink {
                 .append(self.append)
                 .truncate(!self.append)
                 .open(&self.path)?;
+            self.written_bytes.store(
+                f.metadata().map_or(0, |m| m.len()),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             *guard = Some(f);
         }
 
         // Write the line first so rotation archives contain the triggering data.
         // Flush errors are propagated: a failed flush means the record may
         // not reach disk, and the caller must be able to observe that.
+        let mut current_size = self
+            .written_bytes
+            .load(std::sync::atomic::Ordering::Relaxed);
         if let Some(ref mut f) = *guard {
             writeln!(f, "{line}")?;
             f.flush()?;
+            current_size = current_size.saturating_add(line_bytes as u64);
+            self.written_bytes
+                .store(current_size, std::sync::atomic::Ordering::Relaxed);
         }
 
-        // Check rotation after writing. A custom condition is consulted
-        // only when the configured policy does not trigger; its errors
-        // propagate like rotation I/O errors so misbehaving conditions
-        // are observable instead of silently disabling rotation.
-        let mut action = rotate::check_rotation(&self.path, &self.rotation, line_bytes)?;
-        if matches!(action, rotate::RotationAction::None)
-            && let Some(check) = &self.rotation_check
-        {
-            let size = self.path.metadata().map_or(0, |m| m.len());
+        // Check rotation after writing. For size-based rotation, compare the
+        // tracked file size directly to avoid two path-lookup syscalls and a
+        // discarded path allocation on every single log line. A custom
+        // condition is consulted only when the configured policy does not
+        // trigger; its errors propagate like rotation I/O errors so
+        // misbehaving conditions are observable instead of silently disabling
+        // rotation.
+        let mut should_rotate = match &self.rotation {
+            rotate::RotationPolicy::Never => false,
+            rotate::RotationPolicy::SizeBytes(max_bytes) => {
+                current_size.saturating_add(line_bytes as u64) > *max_bytes
+            }
+            policy => matches!(
+                rotate::check_rotation(&self.path, policy, line_bytes)?,
+                rotate::RotationAction::RotateTo(_)
+            ),
+        };
+        if !should_rotate && let Some(check) = &self.rotation_check {
+            let size = current_size;
             if check(&self.path, size)? {
-                action = rotate::RotationAction::RotateTo(rotate::generate_rotated_path_reserving(
-                    &self.path,
-                    &[],
-                ));
+                should_rotate = true;
             }
         }
-        if let rotate::RotationAction::RotateTo(_) = action {
+        if should_rotate {
             self.rotate(&mut guard)?;
         }
 

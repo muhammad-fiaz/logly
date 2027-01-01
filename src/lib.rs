@@ -262,6 +262,7 @@ struct PyObjectSink {
     filter: Box<dyn filter::Filter>,
     colorize: bool,
     has_write_record: bool,
+    is_callable: bool,
 }
 
 impl sink::Sink for PyObjectSink {
@@ -269,12 +270,10 @@ impl sink::Sink for PyObjectSink {
         if !self.filter.accept(record) {
             return Ok(());
         }
-        let line = self.formatter.format_styled(record, self.colorize)?;
-        let line = if line.ends_with('\n') {
-            line
-        } else {
-            format!("{line}\n")
-        };
+        let mut line = self.formatter.format_styled(record, self.colorize)?;
+        if !line.ends_with('\n') {
+            line.push('\n');
+        }
         Python::attach(|py| {
             let Some(py_sink_obj) = self.sink.clone_ref(py) else {
                 return Ok(());
@@ -289,7 +288,7 @@ impl sink::Sink for PyObjectSink {
                 if let Err(error) = py_sink.call_method1("write_record", (line, record_dict)) {
                     eprintln!("logly: python sink raised {error}");
                 }
-            } else if py_sink.is_callable() {
+            } else if self.is_callable {
                 if let Err(error) = py_sink.call1((line,)) {
                     eprintln!("logly: python sink raised {error}");
                 }
@@ -1115,10 +1114,11 @@ impl PyLogger {
                     "namer requires a file path sink (it customizes rotated file names)",
                 ));
             }
-            let has_write_record = sink
-                .bind(py)
+            let sink_bound = sink.bind(py);
+            let has_write_record = sink_bound
                 .getattr("write_record")
                 .is_ok_and(|attr| attr.is_callable());
+            let is_callable = sink_bound.is_callable();
             let slot = PySlot::new(sink);
             py_slots_for_sink.push(Arc::clone(&slot));
             Arc::new(PyObjectSink {
@@ -1127,6 +1127,7 @@ impl PyLogger {
                 filter: filter_chain,
                 colorize: colorize.unwrap_or(false),
                 has_write_record,
+                is_callable,
             })
         };
 
