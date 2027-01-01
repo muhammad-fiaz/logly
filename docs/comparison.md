@@ -74,9 +74,9 @@ Logly leads 10 of the 11 cases (`console`, `file`, `json`, `args_formatting`,
 - **`json` parity:** All four libraries supporting structured JSON emit the
   same 10-field envelope (`time`, `level`, `message`, `name`, `process`,
   `file.{name,path}`, `line`, `function`, `module`, `thread`) to the same
-  stream sink (`_NullStream`). Logly (`3.78 µs`) is 4.5× faster than
-  `structlog` (`16.94 µs`), 5.1× faster than `stdlib` (`19.17 µs`), and
-  9.1× faster than `loguru` (`34.34 µs`).
+  stream sink (`_NullStream`). Logly (`3.34 µs`) is 4.6× faster than
+  `structlog` (`15.40 µs`), 5.2× faster than `stdlib` (`17.27 µs`), and
+  9.8× faster than `loguru` (`32.72 µs`).
 - **`picologging` status and capabilities:** The tested wheel is `0.9.3`;
   upstream's latest release is `0.9.4` (September 2024), and its repository
   was archived read-only in October 2026. It declares Python 3.7–3.12 support

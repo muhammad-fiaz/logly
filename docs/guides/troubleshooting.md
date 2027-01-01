@@ -44,22 +44,31 @@ logger.remove()
 logger.add(sys.stderr, level="INFO")
 ```
 
-### "Queue is full" warning
+### Enqueue queue overflows and drops records
 
-**Symptoms:** Warning about queue being full when using `enqueue=True`.
+**Symptoms:** `logger.dropped_count()` increases or fewer records appear than
+were logged with `enqueue=True`.
 
-**Cause:** Application producing logs faster than the worker thread can consume them.
+**Cause:** Application threads are producing logs faster than the worker thread
+can consume them, filling the bounded queue (default `enqueue_capacity=1000`,
+`enqueue_policy="drop_newest"`).
 
 **Solutions:**
 
 ```python
 from logly import logger
 
-# 1. Remove enqueue for synchronous logging
-logger.add("app.log")  # No enqueue
+# 1. Raise queue capacity or switch overflow policy
+logger.add("app.log", enqueue=True, enqueue_capacity=8192, enqueue_policy="block")
 
-# 2. Use a higher log level to reduce volume
-logger.add("app.log", enqueue=True, level="WARNING")
+# 2. Or keep the newest records by evicting the oldest queued record
+logger.add("app.log", enqueue=True, enqueue_policy="drop_oldest")
+
+# 3. Monitor drops
+print("Dropped records:", logger.dropped_count())
+
+# 4. Or use synchronous logging / a higher minimum level
+logger.add("app.log", level="WARNING")
 ```
 
 ### Rotation not working

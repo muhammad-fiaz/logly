@@ -82,25 +82,39 @@ logger.complete()
 
 ## Queue Behavior
 
-When the queue fills up during high-throughput logging, Logly applies backpressure by blocking the calling thread until space is available. This ensures no messages are lost.
+Each sink with `enqueue=True` uses a bounded queue with default capacity
+`enqueue_capacity=1000` and default policy `enqueue_policy="drop_newest"`.
+Configure overflow behavior per sink:
+
+| Policy | Behavior when queue is full |
+|--------|-----------------------------|
+| `"drop_newest"` (default) | Drops the incoming record and increments `dropped_count()` |
+| `"drop_oldest"` | Evicts the oldest queued record, enqueues the new one, and increments `dropped_count()` |
+| `"block"` | Waits until space is available (falls back to non-blocking drop if called on the worker thread or inside a running `asyncio` loop to avoid deadlock) |
 
 ```python
 from logly import logger
 
 logger.remove()
 
-logger.add(
+sink_id = logger.add(
     "app.log",
     enqueue=True,
+    enqueue_capacity=4096,
+    enqueue_policy="block",
     rotation="100 MB",
 )
 
-# If queue is full, this call blocks until space is available
 for i in range(100000):
     logger.info("Message {}", i)
 
 logger.complete()
+print("Dropped:", logger.dropped_count(sink_id))
 ```
+
+Call `logger.dropped_count()` for the total dropped across active and
+previously removed sinks on the logger, or `logger.dropped_count(sink_id)` for
+a single sink.
 
 ## `complete()` for Flushing
 
@@ -444,17 +458,26 @@ logger.complete()
 
 ### Application Lifecycle
 
+::: warning
+Avoid calling `complete()`, `remove()`, or heavy I/O directly inside a Python
+signal handler if locks may already be held on the interrupted thread. Prefer
+setting a flag in the signal handler and calling `logger.complete()` during
+normal shutdown outside the handler.
+:::
+
 ```python
 from logly import logger
 import signal
 import sys
 
 
+stop_requested = False
+
+
 def shutdown(signum, frame):
-    """Graceful shutdown handler."""
-    logger.warning("Received signal {}, shutting down", signum)
-    logger.complete()
-    sys.exit(0)
+    """Signal handler that requests graceful shutdown."""
+    global stop_requested
+    stop_requested = True
 
 
 signal.signal(signal.SIGINT, shutdown)
