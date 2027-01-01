@@ -992,12 +992,31 @@ fn resolve_compression_codec_py(
     }
 }
 
+fn is_in_running_asyncio_loop(py: Python<'_>) -> bool {
+    py.import("asyncio")
+        .and_then(|m| m.call_method0("get_running_loop"))
+        .is_ok()
+}
+
+fn parse_enqueue_policy(policy: &str) -> PyResult<sink::Backpressure> {
+    match policy.trim().to_ascii_lowercase().as_str() {
+        "drop_newest" => Ok(sink::Backpressure::DropNewest),
+        "drop_oldest" => Ok(sink::Backpressure::DropOldest),
+        "block" => Ok(sink::Backpressure::Block),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid enqueue_policy: {policy:?} (expected 'drop_newest', 'drop_oldest', or 'block')"
+        ))),
+    }
+}
+
 /// Python-facing logger wrapper around the Rust engine.
 #[pyclass(name = "_Logger")]
 struct PyLogger {
     engine: std::sync::RwLock<LoggerEngine>,
     single_py_sink: std::sync::RwLock<Option<Arc<PyObjectSink>>>,
     has_disabled: std::sync::atomic::AtomicBool,
+    has_blocking_enqueue: std::sync::atomic::AtomicBool,
+    removed_dropped: std::sync::atomic::AtomicU64,
     sink_levels: Mutex<HashMap<u64, i32>>,
     py_slots: Mutex<HashMap<u64, Vec<Arc<PySlot>>>>,
     min_level_cache: AtomicI64,
@@ -1044,6 +1063,8 @@ impl PyLogger {
             engine: std::sync::RwLock::new(LoggerEngine::new()),
             single_py_sink: std::sync::RwLock::new(None),
             has_disabled: std::sync::atomic::AtomicBool::new(false),
+            has_blocking_enqueue: std::sync::atomic::AtomicBool::new(false),
+            removed_dropped: std::sync::atomic::AtomicU64::new(0),
             sink_levels: Mutex::new(HashMap::new()),
             py_slots: Mutex::new(HashMap::new()),
             min_level_cache: AtomicI64::new(i64::MAX),
@@ -1103,6 +1124,8 @@ impl PyLogger {
         serialize = false,
         pretty_json = None,
         enqueue = false,
+        enqueue_capacity = 1000,
+        enqueue_policy = "drop_newest",
         rotation = None,
         retention = None,
         compression = None,
@@ -1129,6 +1152,8 @@ impl PyLogger {
         serialize: bool,
         pretty_json: Option<Py<PyAny>>,
         enqueue: bool,
+        enqueue_capacity: usize,
+        enqueue_policy: &str,
         rotation: Option<Py<PyAny>>,
         retention: Option<Py<PyAny>>,
         compression: Option<Py<PyAny>>,
@@ -1382,8 +1407,23 @@ impl PyLogger {
             py_sink
         };
 
+        let backpressure = if enqueue {
+            if enqueue_capacity == 0 {
+                return Err(PyValueError::new_err("enqueue_capacity must be at least 1"));
+            }
+            parse_enqueue_policy(enqueue_policy)?
+        } else {
+            sink::Backpressure::DropNewest
+        };
         let mut final_sink: Arc<dyn sink::Sink> = if enqueue {
-            Arc::new(EnqueueSink::new(sink_obj))
+            if backpressure == sink::Backpressure::Block {
+                self.has_blocking_enqueue.store(true, Ordering::Release);
+            }
+            Arc::new(EnqueueSink::with_options(
+                sink_obj,
+                enqueue_capacity,
+                backpressure,
+            ))
         } else {
             sink_obj
         };
@@ -1439,8 +1479,20 @@ impl PyLogger {
                 .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
             let removed = engine.take_sinks(sink_id).map_err(to_py_error)?;
             let old_single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
+            let still_blocking = engine
+                .sink_snapshot()
+                .iter()
+                .any(|s| !sink::Sink::is_nonblocking(s.as_ref()));
+            if !still_blocking {
+                self.has_blocking_enqueue.store(false, Ordering::Release);
+            }
             Ok((removed, old_single))
         })?;
+        let dropped_delta: u64 = removed.0.iter().map(|s| s.dropped_count()).sum();
+        if dropped_delta > 0 {
+            self.removed_dropped
+                .fetch_add(dropped_delta, Ordering::Relaxed);
+        }
         // Drop removed sinks, superseded cache snapshot, and previous fast-path
         // reference outside all engine locks and without the GIL so a background
         // enqueue worker calling back into the logger cannot deadlock on join().
@@ -1472,6 +1524,20 @@ impl PyLogger {
             self.min_level_cache.store(min_val, Ordering::Relaxed);
         }
         Ok(())
+    }
+
+    #[pyo3(signature = (sink_id = None))]
+    fn dropped_count(&self, sink_id: Option<u64>) -> PyResult<u64> {
+        let active = self
+            .engine
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+            .dropped_count(sink_id);
+        if sink_id.is_some() {
+            Ok(active)
+        } else {
+            Ok(active.saturating_add(self.removed_dropped.load(Ordering::Relaxed)))
+        }
     }
 
     fn min_level(&self) -> Option<i32> {
@@ -1547,6 +1613,9 @@ impl PyLogger {
         let mut record = record::LogRecord::builder(lvl, message).name(name).build();
         record.elapsed_secs =
             Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
+        if self.has_blocking_enqueue.load(Ordering::Relaxed) && is_in_running_asyncio_loop(py) {
+            return engine::LoggerEngine::deliver_nonblocking(&sinks, &record).map_err(to_py_error);
+        }
         if sinks.iter().all(|s| sink::Sink::is_nonblocking(s.as_ref())) {
             return engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error);
         }
@@ -1587,6 +1656,9 @@ impl PyLogger {
             .sink_snapshot();
         if sinks.is_empty() {
             return Ok(());
+        }
+        if self.has_blocking_enqueue.load(Ordering::Relaxed) && is_in_running_asyncio_loop(py) {
+            return engine::LoggerEngine::deliver_nonblocking(&sinks, &record).map_err(to_py_error);
         }
         if sinks.iter().all(|s| sink::Sink::is_nonblocking(s.as_ref())) {
             return engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error);
@@ -1690,6 +1762,10 @@ impl PyLogger {
             return py_sink.handle_with_py(py, &record).map_err(to_py_error);
         }
         if let Some(sinks) = sinks {
+            if self.has_blocking_enqueue.load(Ordering::Relaxed) && is_in_running_asyncio_loop(py) {
+                return engine::LoggerEngine::deliver_nonblocking(&sinks, &record)
+                    .map_err(to_py_error);
+            }
             return py
                 .detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error));
         }

@@ -38,15 +38,15 @@
 #![warn(clippy::pedantic)]
 
 use error::{LoglyError, LoglyResult};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 /// Controls how the message queue behaves when it reaches capacity.
 ///
 /// This determines what happens to messages sent to a [`BackgroundWorker`]
-/// when the underlying channel is full.
+/// when the underlying queue is full.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Backpressure {
     /// Block producers until capacity is available.
@@ -54,71 +54,53 @@ pub enum Backpressure {
     /// Drop new records when the queue is full.
     #[default]
     DropNewest,
+    /// Drop the oldest queued record to make room for the new record.
+    DropOldest,
     /// Grow the queue without a fixed bound.
     Grow,
 }
 
-/// Internal channel wrapper to support different backpressure policies.
-enum ChannelSender<T> {
-    /// Bounded channel that blocks when full.
-    Bounded(SyncSender<T>),
-    /// Bounded channel that drops newest when full.
-    DropBounded(SyncSender<T>),
-    /// Unbounded channel that grows without limit.
-    Unbounded(Sender<T>),
-}
-
-impl<T> ChannelSender<T> {
-    /// Sends a message, returning whether it was accepted.
-    fn try_send(&self, message: T) -> bool {
-        match self {
-            Self::Bounded(s) => s.send(message).is_ok(),
-            Self::DropBounded(s) => s.try_send(message).is_ok(),
-            Self::Unbounded(s) => s.send(message).is_ok(),
-        }
-    }
+struct QueueState<T> {
+    buf: VecDeque<T>,
+    closed: bool,
 }
 
 /// A background worker that processes messages on a dedicated thread.
 ///
-/// Messages are sent through an `mpsc` channel and processed sequentially
-/// by the worker thread. The worker supports three backpressure policies
+/// Messages are sent through a synchronized queue and processed sequentially
+/// by the worker thread. The worker supports four backpressure policies
 /// via [`Backpressure`].
 ///
 /// # Thread Safety
 ///
-/// `BackgroundWorker` is `Send` but not `Sync`. Multiple producers can
-/// send messages concurrently through the shared [`Sender`].
+/// `BackgroundWorker` is `Send` and `Sync` when `T: Send`. Multiple producers
+/// can send messages concurrently.
 ///
 /// # Lifecycle
 ///
-/// 1. Call [`BackgroundWorker::new`] to spawn the worker thread.
+/// 1. Call [`BackgroundWorker::new`] or [`BackgroundWorker::new_batched`].
 /// 2. Send messages via [`BackgroundWorker::send`].
 /// 3. Call [`BackgroundWorker::shutdown`] to drain and stop.
 ///
 /// If dropped without calling [`shutdown`], the worker will still drain
 /// pending messages.
 pub struct BackgroundWorker<T: Send + 'static> {
-    sender: Option<ChannelSender<T>>,
+    queue: Arc<(Mutex<QueueState<T>>, Condvar, Condvar)>,
+    capacity: usize,
+    backpressure: Backpressure,
     handle: Option<JoinHandle<()>>,
     pending: Arc<AtomicUsize>,
     wait_mu: Arc<Mutex<()>>,
     pending_changed: Arc<Condvar>,
+    dropped: Arc<AtomicU64>,
     worker_thread_id: Arc<OnceLock<thread::ThreadId>>,
 }
 
 impl<T: Send + 'static> BackgroundWorker<T> {
     /// Creates a new background worker with the given capacity and callback.
     ///
-    /// Spawns a dedicated thread that processes messages from the channel.
+    /// Spawns a dedicated thread that processes messages from the queue.
     /// The `callback` is invoked for each message received.
-    ///
-    /// # Arguments
-    ///
-    /// * `capacity` — Maximum number of messages the queue can hold (ignored
-    ///   for `Backpressure::Grow`).
-    /// * `backpressure` — Policy for handling a full queue.
-    /// * `callback` — Function invoked for each message.
     ///
     /// # Panics
     ///
@@ -137,9 +119,6 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     /// Creates a background worker that drains up to `max_batch` ready
     /// messages at a time before invoking `callback`.
     ///
-    /// The worker blocks for the first message, then collects any messages
-    /// already queued via non-blocking `try_recv()` up to `max_batch`.
-    ///
     /// # Panics
     ///
     /// Panics if the background thread cannot be spawned.
@@ -152,36 +131,34 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     where
         F: Fn(&mut Vec<T>) + Send + 'static,
     {
+        let capacity = capacity.max(1);
         let max_batch = max_batch.max(1);
+        let queue = Arc::new((
+            Mutex::new(QueueState {
+                buf: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+            Condvar::new(),
+        ));
         let pending = Arc::new(AtomicUsize::new(0));
         let wait_mu = Arc::new(Mutex::new(()));
         let pending_changed = Arc::new(Condvar::new());
+        let dropped = Arc::new(AtomicU64::new(0));
         let worker_thread_id = Arc::new(OnceLock::new());
+
+        let queue_clone = Arc::clone(&queue);
         let pending_clone = Arc::clone(&pending);
         let wait_mu_clone = Arc::clone(&wait_mu);
         let pending_changed_clone = Arc::clone(&pending_changed);
         let worker_id_clone = Arc::clone(&worker_thread_id);
 
-        let (channel_sender, receiver) = match backpressure {
-            Backpressure::Block => {
-                let (tx, rx) = mpsc::sync_channel(capacity);
-                (ChannelSender::Bounded(tx), rx)
-            }
-            Backpressure::DropNewest => {
-                let (tx, rx) = mpsc::sync_channel(capacity);
-                (ChannelSender::DropBounded(tx), rx)
-            }
-            Backpressure::Grow => {
-                let (tx, rx) = mpsc::channel();
-                (ChannelSender::Unbounded(tx), rx)
-            }
-        };
-
         let handle = thread::spawn(move || {
             let _ = worker_id_clone.set(thread::current().id());
             Self::worker_loop(
-                receiver,
+                queue_clone,
                 max_batch,
+                backpressure,
                 callback,
                 pending_clone,
                 wait_mu_clone,
@@ -190,59 +167,116 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         });
 
         Self {
-            sender: Some(channel_sender),
+            queue,
+            capacity,
+            backpressure,
             handle: Some(handle),
             pending,
             wait_mu,
             pending_changed,
+            dropped,
             worker_thread_id,
         }
     }
 
+    fn enqueue_inner(&self, message: T, allow_block: bool) -> LoglyResult<()> {
+        let (lock, not_empty, not_full) = &*self.queue;
+        let Ok(mut state) = lock.lock() else {
+            return Err(LoglyError::Concurrency(
+                "background worker queue lock is unavailable".to_owned(),
+            ));
+        };
+        if state.closed {
+            return Err(LoglyError::Concurrency(
+                "background worker is not running".to_owned(),
+            ));
+        }
+        let effective = if self.backpressure == Backpressure::Block
+            && (!allow_block || self.worker_thread_id.get() == Some(&thread::current().id()))
+        {
+            Backpressure::DropNewest
+        } else {
+            self.backpressure
+        };
+        match effective {
+            Backpressure::DropNewest => {
+                if state.buf.len() >= self.capacity {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    return Err(LoglyError::Concurrency(
+                        "background worker queue is full (message dropped)".to_owned(),
+                    ));
+                }
+                self.pending.fetch_add(1, Ordering::AcqRel);
+                state.buf.push_back(message);
+            }
+            Backpressure::DropOldest => {
+                if state.buf.len() >= self.capacity {
+                    let _ = state.buf.pop_front();
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.pending.fetch_add(1, Ordering::AcqRel);
+                }
+                state.buf.push_back(message);
+            }
+            Backpressure::Block => {
+                while state.buf.len() >= self.capacity && !state.closed {
+                    state = match not_full.wait(state) {
+                        Ok(next) => next,
+                        Err(_) => {
+                            return Err(LoglyError::Concurrency(
+                                "background worker queue lock is unavailable".to_owned(),
+                            ));
+                        }
+                    };
+                }
+                if state.closed {
+                    return Err(LoglyError::Concurrency(
+                        "background worker is not running".to_owned(),
+                    ));
+                }
+                self.pending.fetch_add(1, Ordering::AcqRel);
+                state.buf.push_back(message);
+            }
+            Backpressure::Grow => {
+                self.pending.fetch_add(1, Ordering::AcqRel);
+                state.buf.push_back(message);
+            }
+        }
+        not_empty.notify_one();
+        Ok(())
+    }
+
     /// Sends a message to the worker, respecting the backpressure policy.
     ///
-    /// # Behavior by Policy
-    ///
-    /// - `Block`: Blocks the calling thread until capacity is available.
-    /// - `DropNewest`: Returns an error if the queue is full (message is dropped).
-    /// - `Grow`: Never blocks; messages are always accepted.
-    ///
-    /// # Arguments
-    ///
-    /// * `message` — The message to enqueue.
+    /// When `Backpressure::Block` is called from the worker thread itself, it
+    /// falls back to `DropNewest` to prevent self-deadlock.
     ///
     /// # Errors
     ///
     /// Returns a [`LoglyError::Concurrency`] if the queue is full
     /// (`DropNewest` policy) or the worker has shut down.
     pub fn send(&self, message: T) -> LoglyResult<()> {
-        if let Some(sender) = &self.sender {
-            // Reserve the work item before sending it. The worker may receive
-            // and finish it immediately on another thread.
-            self.pending.fetch_add(1, Ordering::AcqRel);
-            if sender.try_send(message) {
-                Ok(())
-            } else {
-                if self.pending.fetch_sub(1, Ordering::AcqRel) == 1
-                    && let Ok(_guard) = self.wait_mu.lock()
-                {
-                    self.pending_changed.notify_all();
-                }
-                Err(LoglyError::Concurrency(
-                    "background worker queue is full (message dropped)".to_owned(),
-                ))
-            }
-        } else {
-            Err(LoglyError::Concurrency(
-                "background worker is not running".to_owned(),
-            ))
-        }
+        self.enqueue_inner(message, true)
+    }
+
+    /// Sends a message without blocking even when configured with
+    /// `Backpressure::Block` (falls back to `DropNewest` if full).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LoglyError::Concurrency`] if the queue is full or the
+    /// worker has shut down.
+    pub fn send_nonblocking(&self, message: T) -> LoglyResult<()> {
+        self.enqueue_inner(message, false)
+    }
+
+    /// Returns the total number of messages dropped due to queue overflow.
+    #[must_use]
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// Returns the number of messages waiting to be processed.
-    ///
-    /// This count increases when a message is sent and decreases after the
-    /// callback completes.
     #[must_use]
     pub fn pending_count(&self) -> usize {
         self.pending.load(Ordering::Acquire)
@@ -270,17 +304,25 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         }
     }
 
+    fn close_queue(&self) {
+        let (lock, not_empty, not_full) = &*self.queue;
+        if let Ok(mut state) = lock.lock() {
+            state.closed = true;
+            not_empty.notify_all();
+            not_full.notify_all();
+        }
+    }
+
     /// Drains all pending messages and stops the worker thread.
-    ///
-    /// After this call, no more messages can be sent. The worker thread
-    /// is joined and cleaned up.
     ///
     /// # Errors
     ///
     /// Returns a [`LoglyError::Concurrency`] if the worker thread panics.
     pub fn shutdown(mut self) -> LoglyResult<()> {
-        self.sender.take();
-        if let Some(handle) = self.handle.take() {
+        self.close_queue();
+        if let Some(handle) = self.handle.take()
+            && self.worker_thread_id.get() != Some(&thread::current().id())
+        {
             handle
                 .join()
                 .map_err(|_| LoglyError::Concurrency("background worker panicked".to_owned()))?;
@@ -288,12 +330,11 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         Ok(())
     }
 
-    // `Receiver` is moved into the spawned thread; `Arc` is shared across the loop.
-    // Clippy cannot see across the thread boundary, so this is a justified suppression.
     #[allow(clippy::needless_pass_by_value)]
     fn worker_loop<F>(
-        receiver: Receiver<T>,
+        queue: Arc<(Mutex<QueueState<T>>, Condvar, Condvar)>,
         max_batch: usize,
+        backpressure: Backpressure,
         callback: F,
         pending: Arc<AtomicUsize>,
         wait_mu: Arc<Mutex<()>>,
@@ -318,13 +359,31 @@ impl<T: Send + 'static> BackgroundWorker<T> {
             }
         }
 
+        let (lock, not_empty, not_full) = &*queue;
         let mut batch = Vec::with_capacity(max_batch);
-        while let Ok(first) = receiver.recv() {
-            batch.push(first);
-            while batch.len() < max_batch {
-                match receiver.try_recv() {
-                    Ok(next) => batch.push(next),
-                    Err(_) => break,
+        loop {
+            {
+                let Ok(mut state) = lock.lock() else {
+                    break;
+                };
+                while state.buf.is_empty() && !state.closed {
+                    state = match not_empty.wait(state) {
+                        Ok(next) => next,
+                        Err(_) => return,
+                    };
+                }
+                if state.buf.is_empty() && state.closed {
+                    break;
+                }
+                while batch.len() < max_batch {
+                    if let Some(item) = state.buf.pop_front() {
+                        batch.push(item);
+                    } else {
+                        break;
+                    }
+                }
+                if backpressure == Backpressure::Block {
+                    not_full.notify_all();
                 }
             }
             let guard = BatchPendingGuard {
@@ -343,7 +402,7 @@ impl<T: Send + 'static> BackgroundWorker<T> {
 impl<T: Send + 'static> Drop for BackgroundWorker<T> {
     fn drop(&mut self) {
         if self.handle.is_some() {
-            self.sender.take();
+            self.close_queue();
             if let Some(handle) = self.handle.take()
                 && self.worker_thread_id.get() != Some(&thread::current().id())
             {

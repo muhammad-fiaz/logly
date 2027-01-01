@@ -672,6 +672,8 @@ class Logger:
         compression: str | object | None = None,
         namer: Callable[[str], str | os.PathLike[str]] | None = None,
         enqueue: bool = False,
+        enqueue_capacity: int = 1000,
+        enqueue_policy: Literal["drop_newest", "drop_oldest", "block"] = "drop_newest",
         colorize: bool | None = None,
         backtrace: bool = True,
         diagnose: bool = False,
@@ -956,6 +958,8 @@ class Logger:
                 serialize=serialize,
                 pretty_json=pretty_json,
                 enqueue=enqueue,
+                enqueue_capacity=enqueue_capacity,
+                enqueue_policy=enqueue_policy,
                 rotation=rotation,
                 retention=retention,
                 compression=compression,
@@ -995,6 +999,8 @@ class Logger:
                 "compression": compression,
                 "namer": namer,
                 "enqueue": enqueue,
+                "enqueue_capacity": enqueue_capacity,
+                "enqueue_policy": enqueue_policy,
                 "colorize": colorize,
                 "backtrace": backtrace,
                 "diagnose": diagnose,
@@ -1131,6 +1137,19 @@ class Logger:
                                 pass
             for meta in removed_async:
                 self._shutdown_async_loop(*meta)
+
+    def dropped_count(self, handler_id: int | None = None) -> int:
+        """Return the number of records dropped due to enqueue overflow.
+
+        Args:
+            handler_id: Optional sink ID. When ``None``, returns the total
+                dropped count across active and previously removed sinks on
+                this logger.
+
+        Returns:
+            Non-negative count of dropped records.
+        """
+        return self._native.dropped_count(handler_id)
 
     def complete(self) -> None:
         """Wait for the end of enqueued messages and asynchronous tasks.

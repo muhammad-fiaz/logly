@@ -25,6 +25,7 @@
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]
 
+pub use concurrency::Backpressure;
 use error::{LoglyError, LoglyResult};
 use filter::Filter;
 use format::Formatter;
@@ -77,6 +78,21 @@ pub trait Sink: Send + Sync {
     /// mutexes held by Python callbacks, or backpressure waits.
     fn is_nonblocking(&self) -> bool {
         false
+    }
+
+    /// Handles one record without blocking on backpressure waits (falling
+    /// back to dropping newest when a blocking queue is full).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing, formatting, or enqueueing fails.
+    fn handle_nonblocking(&self, record: &LogRecord) -> LoglyResult<()> {
+        self.handle(record)
+    }
+
+    /// Returns the number of records dropped by this sink due to overflow.
+    fn dropped_count(&self) -> u64 {
+        0
     }
 
     /// Flushes buffered data.
@@ -558,27 +574,40 @@ impl Sink for FileSink {
 /// receive the record because dispatch continues past sink errors.
 pub struct EnqueueSink {
     inner: Arc<dyn Sink>,
+    backpressure: concurrency::Backpressure,
     worker: concurrency::BackgroundWorker<LogRecord>,
 }
 
 impl EnqueueSink {
-    /// Wraps a sink in an enqueue background worker.
-    ///
-    /// Creates a background thread with a queue capacity of 1000 records.
-    /// Records that arrive when the queue is full are dropped and reported
-    /// as a [`LoglyError::Concurrency`] error instead of blocking.
+    /// Wraps a sink in an enqueue background worker with default capacity
+    /// (1000) and `DropNewest` backpressure.
     #[must_use]
     pub fn new(inner: Arc<dyn Sink>) -> Self {
+        Self::with_options(inner, 1000, concurrency::Backpressure::DropNewest)
+    }
+
+    /// Wraps a sink in an enqueue background worker with explicit capacity
+    /// and overflow policy.
+    #[must_use]
+    pub fn with_options(
+        inner: Arc<dyn Sink>,
+        capacity: usize,
+        backpressure: concurrency::Backpressure,
+    ) -> Self {
         let inner_clone = Arc::clone(&inner);
         let worker = concurrency::BackgroundWorker::new_batched(
-            1000,
-            concurrency::Backpressure::DropNewest,
+            capacity.max(1),
+            backpressure,
             64,
             move |batch: &mut Vec<LogRecord>| {
                 let _ = inner_clone.handle_batch(batch);
             },
         );
-        Self { inner, worker }
+        Self {
+            inner,
+            backpressure,
+            worker,
+        }
     }
 }
 
@@ -587,8 +616,16 @@ impl Sink for EnqueueSink {
         self.worker.send(record.clone())
     }
 
+    fn handle_nonblocking(&self, record: &LogRecord) -> LoglyResult<()> {
+        self.worker.send_nonblocking(record.clone())
+    }
+
+    fn dropped_count(&self) -> u64 {
+        self.worker.dropped_count()
+    }
+
     fn is_nonblocking(&self) -> bool {
-        true
+        self.backpressure != concurrency::Backpressure::Block
     }
 
     fn flush(&self) -> LoglyResult<()> {

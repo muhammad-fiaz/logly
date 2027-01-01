@@ -63,6 +63,8 @@ class _Logger:
         serialize: bool = False,
         pretty_json: bool | PrettyJsonConfig | None = None,
         enqueue: bool = False,
+        enqueue_capacity: int = 1000,
+        enqueue_policy: str = "drop_newest",
         rotation: Any | None = None,
         retention: Any | None = None,
         compression: Any | None = None,
@@ -109,6 +111,9 @@ class _Logger:
         Args:
             sink_id: The sink ID to remove. If ``None``, removes all sinks.
         """
+        ...
+    def dropped_count(self, sink_id: int | None = None) -> int:
+        """Return dropped record count for one sink or summed across all sinks."""
         ...
     def complete(self) -> None:
         """Wait for all enqueued messages to be processed.

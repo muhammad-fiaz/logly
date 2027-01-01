@@ -185,6 +185,35 @@ impl LoggerEngine {
         self.sinks.len()
     }
 
+    /// Returns dropped-record count for one sink or summed across all sinks.
+    #[must_use]
+    pub fn dropped_count(&self, sink_id: Option<SinkId>) -> u64 {
+        if let Some(id) = sink_id {
+            self.sinks.get(&id).map_or(0, |s| s.dropped_count())
+        } else {
+            self.sinks.values().map(|s| s.dropped_count()).sum()
+        }
+    }
+
+    /// Delivers one record to an explicit sink snapshot without blocking on
+    /// backpressure waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`LoglyError`] reported by any sink, if any.
+    pub fn deliver_nonblocking(sinks: &[Arc<dyn Sink>], record: &LogRecord) -> LoglyResult<()> {
+        let mut first_error: Option<LoglyError> = None;
+        for sink in sinks {
+            if let Err(error) = sink.handle_nonblocking(record) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Logs a message at the specified level for the given logger name.
     ///
     /// If the logger name is disabled, this is a no-op. Otherwise, a
