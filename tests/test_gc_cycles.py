@@ -38,6 +38,8 @@ def test_cyclic_sink_object_collected_without_remove() -> None:
 
 
 def test_cyclic_enqueue_sink_collected_without_remove() -> None:
+    import time
+
     lg = Logger()
     sink = _CyclicSink(lg)
     wr_logger = weakref.ref(lg)
@@ -45,7 +47,14 @@ def test_cyclic_enqueue_sink_collected_without_remove() -> None:
     lg.add(sink, format="{message}", enqueue=True)
     lg.info("queued")
     del lg, sink
+    # On free-threaded Python (3.15t+), the enqueue worker thread may
+    # concurrently hold a stack reference while finishing the queued call,
+    # and multi-pass collectors finalize cleared cycles over multiple passes.
+    deadline = time.monotonic() + 2.0
     for _ in range(3):
+        gc.collect()
+    while (wr_logger() is not None or wr_sink() is not None) and time.monotonic() < deadline:
+        time.sleep(0.01)
         gc.collect()
     assert wr_logger() is None, "Logger leaked in cycle via enqueue sink"
     assert wr_sink() is None, "Sink leaked in cycle via enqueue sink"

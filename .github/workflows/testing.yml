@@ -276,6 +276,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: setup-python
         with:
           python-version: ${{ matrix.python.version }}
           allow-prereleases: true
@@ -288,7 +289,7 @@ jobs:
         with:
           target: i686-unknown-linux-gnu
           container: off
-          args: --release --out dist --zig --find-interpreter --compatibility off
+          args: --release --out dist --zig -i "${{ steps.setup-python.outputs.python-path }}" --compatibility off
       - name: Run pytest in linux/386 container
         run: |
           docker run --rm --platform linux/386 \

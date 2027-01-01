@@ -333,6 +333,7 @@ jobs:
           sccache: ${{ matrix.arch == 'x86_64' || matrix.arch == 'aarch64' }}
       - name: Set up Python for x86 cross-build
         if: matrix.arch == 'x86'
+        id: x86-py
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python.version }}
@@ -346,7 +347,7 @@ jobs:
         with:
           target: i686-unknown-linux-gnu
           container: off
-          args: --release --out dist --zig --find-interpreter --compatibility manylinux_2_28
+          args: --release --out dist --zig -i "${{ steps.x86-py.outputs.python-path }}" --compatibility manylinux_2_28
       - name: Smoke test wheel
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
@@ -479,21 +480,36 @@ jobs:
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
           sccache: "false"
       - name: Set up Python for musl cross-build
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
+        id: musl-py
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python.version }}
           allow-prereleases: true
       - name: Install Rust musl target
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
         run: rustup target add ${{ matrix.target }}
       - name: Build musl wheel (cross with zig)
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           container: off
-          args: --release --out dist --zig --find-interpreter --compatibility musllinux_1_2
+          args: --release --out dist --zig -i "${{ steps.musl-py.outputs.python-path }}" --compatibility musllinux_1_2
+      - name: Build musl s390x wheel (container distro toolchain)
+        if: matrix.arch == 's390x'
+        run: |
+          docker run --rm --platform "${{ matrix.platform }}" \
+            -v "$PWD:/work" -w /work \
+            "${{ matrix.container }}" \
+            sh -c "
+              set -e
+              apk add --no-cache rust cargo cmake perl make gcc g++ musl-dev linux-headers patchelf
+              rustc --version
+              PY=/opt/python/${{ matrix.python.flat }}/bin/python
+              \$PY -m pip install --no-cache-dir 'maturin>=1.14.1,<2.0'
+              \$PY -m maturin build --release --out dist -i \$PY --compatibility musllinux_1_2
+            "
       - name: Smoke test wheel
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
