@@ -350,7 +350,12 @@ impl PyObjectSink {
             }
         } else if let Some(ref write_slot) = self.write_method
             && let Some(write_obj) = write_slot.clone_ref(py)
-            && let Err(error) = write_obj.bind(py).call1((py_line,))
+            && let Err(error) = write_obj.bind(py).call1((py_line.clone(),))
+        {
+            eprintln!("logly: python sink raised {error}");
+        } else if self.write_method.is_none()
+            && let Some(py_sink_obj) = self.sink.clone_ref(py)
+            && let Err(error) = py_sink_obj.bind(py).call_method1("write", (py_line,))
         {
             eprintln!("logly: python sink raised {error}");
         }
@@ -449,7 +454,7 @@ impl sink::Sink for PyObjectSink {
             } else {
                 None
             };
-            let sink_obj = if self.has_write_record || self.is_callable {
+            let sink_obj = if self.has_write_record || self.is_callable || write_obj.is_none() {
                 self.sink.clone_ref(py)
             } else {
                 None
@@ -481,7 +486,12 @@ impl sink::Sink for PyObjectSink {
                         eprintln!("logly: python sink raised {error}");
                     }
                 } else if let Some(ref w) = write_obj
-                    && let Err(error) = w.bind(py).call1((line,))
+                    && let Err(error) = w.bind(py).call1((line.as_str(),))
+                {
+                    eprintln!("logly: python sink raised {error}");
+                } else if write_obj.is_none()
+                    && let Some(ref py_sink_obj) = sink_obj
+                    && let Err(error) = py_sink_obj.bind(py).call_method1("write", (line.as_str(),))
                 {
                     eprintln!("logly: python sink raised {error}");
                 }
