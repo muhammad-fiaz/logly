@@ -282,8 +282,6 @@ jobs:
           allow-prereleases: true
       - name: Install Rust x86 target
         run: rustup target add i686-unknown-linux-gnu
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
       - name: Build wheel for i686 Linux
         uses: PyO3/maturin-action@v1
         with:
