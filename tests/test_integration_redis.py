@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -60,8 +61,10 @@ class TestRedisHandlerWrite:
     def test_write_list_mode(self) -> None:
         handler = self._make_handler(mode="list")
         handler.write("hello redis\n")
-        handler._client.lpush.assert_called_once()
-        handler._client.ltrim.assert_called_once()
+        pipe = handler._client.pipeline.return_value
+        pipe.lpush.assert_called_once()
+        pipe.ltrim.assert_called_once()
+        pipe.execute.assert_called_once()
 
     def test_write_stream_mode(self) -> None:
         handler = self._make_handler(mode="stream")
@@ -71,14 +74,17 @@ class TestRedisHandlerWrite:
     def test_write_strips_newline(self) -> None:
         handler = self._make_handler(mode="list")
         handler.write("msg\n")
-        call_args = handler._client.lpush.call_args
+        pipe = handler._client.pipeline.return_value
+        call_args = pipe.lpush.call_args
         entry = json.loads(call_args[0][1])
         assert entry["message"] == "msg"
 
     def test_write_empty_message(self) -> None:
         handler = self._make_handler(mode="list")
         handler.write("\n")
-        handler._client.lpush.assert_called_once()
+        pipe = handler._client.pipeline.return_value
+        pipe.lpush.assert_called_once()
+        pipe.execute.assert_called_once()
 
 
 class TestRedisHandlerFlush:
@@ -102,3 +108,36 @@ class TestRedisHandlerClose:
                 handler = RedisHandler()
                 handler.close()
                 mock_client.close.assert_called_once()
+
+
+def test_redis_validates_max_stream_len_and_pipelines_list(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_pipe = MagicMock()
+    fake_client = MagicMock()
+    fake_client.pipeline.return_value = fake_pipe
+    fake_redis_mod = types.SimpleNamespace(
+        Redis=types.SimpleNamespace(from_url=lambda _url, **_kw: fake_client)
+    )
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.dict(sys.modules, {"redis": fake_redis_mod}),
+    ):
+        from logly.integrations.redis import RedisHandler
+
+        with pytest.raises(ValueError, match="max_stream_len"):
+            RedisHandler("redis://:REDIS_SECRET@127.0.0.1:6379/0", max_stream_len=0)
+
+        handler = RedisHandler("redis://:REDIS_SECRET@127.0.0.1:6379/0", mode="list")
+        handler.write("hello")
+        fake_client.pipeline.assert_called_once_with(transaction=True)
+        fake_pipe.lpush.assert_called_once()
+        fake_pipe.ltrim.assert_called_once()
+        fake_pipe.execute.assert_called_once()
+
+        fake_pipe.execute.side_effect = RuntimeError("redis down REDIS_SECRET")
+        handler.write("fail")
+
+    err = capsys.readouterr().err
+    assert "RedisHandler" in err
+    assert "REDIS_SECRET" not in err

@@ -74,6 +74,11 @@ class InterceptHandler(logging.Handler):
         Args:
             record: The Python logging record to emit.
         """
+        from logly.integrations._utils import is_recursion_suppressed  # noqa: PLC0415
+
+        if is_recursion_suppressed():
+            return
+
         try:
             level = _resolve_level(record)
         except Exception:

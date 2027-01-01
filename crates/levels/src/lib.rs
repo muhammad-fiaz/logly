@@ -28,7 +28,10 @@ use error::{LoglyError, LoglyResult};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
+
+static BUILTINS_MODIFIED: AtomicBool = AtomicBool::new(false);
 
 /// A logging level with a stable name and numeric priority.
 ///
@@ -245,6 +248,7 @@ pub fn register_level_with_icon(
                 icon.or(existing.icon.clone()),
             );
             guard.insert(upper, updated.clone());
+            BUILTINS_MODIFIED.store(true, Ordering::Release);
             return Ok(updated);
         }
     }
@@ -276,6 +280,9 @@ pub fn register_level_with_icon(
 /// assert!(level("NONEXISTENT").is_err());
 /// ```
 pub fn level(name: &str) -> LoglyResult<LogLevel> {
+    if let Some(builtin) = fast_builtin(name) {
+        return Ok(builtin);
+    }
     let guard = registry()
         .read()
         .map_err(|_| LoglyError::InvalidLevel("level registry is unavailable".to_owned()))?;
@@ -283,6 +290,26 @@ pub fn level(name: &str) -> LoglyResult<LogLevel> {
         .get(&name.to_ascii_uppercase())
         .cloned()
         .ok_or_else(|| LoglyError::InvalidLevel(format!("unknown level: {name}")))
+}
+
+fn fast_builtin(name: &str) -> Option<LogLevel> {
+    if BUILTINS_MODIFIED.load(Ordering::Acquire) {
+        return None;
+    }
+    let (canonical, priority, color) = match name {
+        "TRACE" => ("TRACE", 5, "bold_cyan"),
+        "DEBUG" => ("DEBUG", 10, "bold_blue"),
+        "INFO" => ("INFO", 20, "bold"),
+        "NOTICE" => ("NOTICE", 25, "bold_cyan"),
+        "SUCCESS" => ("SUCCESS", 30, "bold_green"),
+        "WARNING" => ("WARNING", 40, "bold_yellow"),
+        "ERROR" => ("ERROR", 50, "bold_red"),
+        "FAIL" => ("FAIL", 55, "bold_magenta"),
+        "CRITICAL" => ("CRITICAL", 60, "bold_red_bg"),
+        "FATAL" => ("FATAL", 70, "bold_red_bg"),
+        _ => return None,
+    };
+    Some(LogLevel::new(canonical, priority, Some(color.to_owned())))
 }
 
 /// Returns all currently registered levels sorted by priority.

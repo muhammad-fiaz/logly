@@ -3,252 +3,656 @@ name: PyPI Publish
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  # Required for PyPI Trusted Publishing.
-  id-token: write
 
 concurrency:
   group: pypi-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
-  linux-x86_64:
-    name: Linux (x86_64, Python ${{ matrix.python.version }})
+  verify-release:
+    name: Verify Release Tag, Version, and Main Branch
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        python:
-          - version: "3.10"
-            flat: "cp310-cp310"
-          - version: "3.11"
-            flat: "cp311-cp311"
-          - version: "3.12"
-            flat: "cp312-cp312"
-          - version: "3.13"
-            flat: "cp313-cp313"
-          - version: "3.14"
-            flat: "cp314-cp314"
-          - version: "3.15"
-            flat: "cp315-cp315"
-          - version: "3.14t"
-            flat: "cp314-cp314t"
-          - version: "3.15t"
-            flat: "cp315-cp315t"
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Set version from tag
-        if: github.event_name == 'release'
+        with:
+          fetch-depth: 0
+      - name: Verify tag matches Cargo.toml and commit is on main
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          set -e
+          git fetch origin main --depth=0 2>/dev/null || git fetch origin main
+          if ! git merge-base --is-ancestor "$TARGET_SHA" origin/main; then
+            echo "::error::Release commit $TARGET_SHA is not an ancestor of origin/main"
+            exit 1
+          fi
+          python3 -c '
+          import os, pathlib, re, sys
+          tag = os.environ["REF_NAME"]
+          tag_ver = tag.removeprefix("v")
+          txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r"\[workspace\.package\][\s\S]*?^version\s*=\s*\"([^\"]+)\"", txt, flags=re.M)
+          if not m:
+              sys.exit("Could not find [workspace.package].version in Cargo.toml")
+          cargo_ver = m.group(1)
+          print(f"Tag: {tag} ({tag_ver}), Cargo.toml: {cargo_ver}")
+          if tag_ver != cargo_ver:
+              sys.exit(f"Release tag version ({tag_ver}) does not match Cargo.toml ({cargo_ver})")
+          '
+
+  test:
+    name: Run Test Suite
+    uses: ./.github/workflows/testing.yml
+
+  manylinux:
+    name: manylinux (${{ matrix.arch }}, Python ${{ matrix.python.version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native x86_64
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.10", flat: "cp310-cp310" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.11", flat: "cp311-cp311" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.15", flat: "cp315-cp315" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.14t", flat: "cp314-cp314t" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/amd64
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            python: { version: "3.15t", flat: "cp315-cp315t" }
+          # Native aarch64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.10", flat: "cp310-cp310" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.11", flat: "cp311-cp311" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.15", flat: "cp315-cp315" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.14t", flat: "cp314-cp314t" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            platform: linux/arm64
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            python: { version: "3.15t", flat: "cp315-cp315t" }
+          # x86 (i686)
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/386
+            container: quay.io/pypa/manylinux_2_28_i686
+            python: { version: "3.10", flat: "cp310-cp310" }
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/386
+            container: quay.io/pypa/manylinux_2_28_i686
+            python: { version: "3.11", flat: "cp311-cp311" }
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/386
+            container: quay.io/pypa/manylinux_2_28_i686
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/386
+            container: quay.io/pypa/manylinux_2_28_i686
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/386
+            container: quay.io/pypa/manylinux_2_28_i686
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/386
+            container: quay.io/pypa/manylinux_2_28_i686
+            python: { version: "3.15", flat: "cp315-cp315" }
+          # armv7l (QEMU)
+          - os: ubuntu-latest
+            arch: armv7
+            target: armv7-unknown-linux-gnueabihf
+            manylinux: 2_31
+            platform: linux/arm/v7
+            container: quay.io/pypa/manylinux_2_31_armv7l
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: armv7
+            target: armv7-unknown-linux-gnueabihf
+            manylinux: 2_31
+            platform: linux/arm/v7
+            container: quay.io/pypa/manylinux_2_31_armv7l
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: armv7
+            target: armv7-unknown-linux-gnueabihf
+            manylinux: 2_31
+            platform: linux/arm/v7
+            container: quay.io/pypa/manylinux_2_31_armv7l
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: armv7
+            target: armv7-unknown-linux-gnueabihf
+            manylinux: 2_31
+            platform: linux/arm/v7
+            container: quay.io/pypa/manylinux_2_31_armv7l
+            python: { version: "3.15", flat: "cp315-cp315" }
+          # ppc64le (QEMU)
+          - os: ubuntu-latest
+            arch: ppc64le
+            target: powerpc64le-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/ppc64le
+            container: quay.io/pypa/manylinux_2_28_ppc64le
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: ppc64le
+            target: powerpc64le-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/ppc64le
+            container: quay.io/pypa/manylinux_2_28_ppc64le
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: ppc64le
+            target: powerpc64le-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/ppc64le
+            container: quay.io/pypa/manylinux_2_28_ppc64le
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: ppc64le
+            target: powerpc64le-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/ppc64le
+            container: quay.io/pypa/manylinux_2_28_ppc64le
+            python: { version: "3.15", flat: "cp315-cp315" }
+          # s390x (QEMU)
+          - os: ubuntu-latest
+            arch: s390x
+            target: s390x-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/s390x
+            container: quay.io/pypa/manylinux_2_28_s390x
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: s390x
+            target: s390x-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/s390x
+            container: quay.io/pypa/manylinux_2_28_s390x
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: s390x
+            target: s390x-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/s390x
+            container: quay.io/pypa/manylinux_2_28_s390x
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: s390x
+            target: s390x-unknown-linux-gnu
+            manylinux: 2_28
+            platform: linux/s390x
+            container: quay.io/pypa/manylinux_2_28_s390x
+            python: { version: "3.15", flat: "cp315-cp315" }
+          # riscv64 (QEMU)
+          - os: ubuntu-latest
+            arch: riscv64
+            target: riscv64gc-unknown-linux-gnu
+            manylinux: 2_39
+            platform: linux/riscv64
+            container: quay.io/pypa/manylinux_2_39_riscv64
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: riscv64
+            target: riscv64gc-unknown-linux-gnu
+            manylinux: 2_39
+            platform: linux/riscv64
+            container: quay.io/pypa/manylinux_2_39_riscv64
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: riscv64
+            target: riscv64gc-unknown-linux-gnu
+            manylinux: 2_39
+            platform: linux/riscv64
+            container: quay.io/pypa/manylinux_2_39_riscv64
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: riscv64
+            target: riscv64gc-unknown-linux-gnu
+            manylinux: 2_39
+            platform: linux/riscv64
+            container: quay.io/pypa/manylinux_2_39_riscv64
+            python: { version: "3.15", flat: "cp315-cp315" }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up QEMU
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x' || matrix.arch == 'riscv64'
+        uses: docker/setup-qemu-action@v3
       - name: Build wheel
+        if: matrix.arch != 'x86'
         uses: PyO3/maturin-action@v1
         with:
+          container: ${{ matrix.container }}
+          manylinux: ${{ matrix.manylinux }}
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          sccache: "true"
-          manylinux: auto
-      - name: Upload wheel
-        uses: actions/upload-artifact@v7
+          sccache: ${{ matrix.arch == 'x86_64' || matrix.arch == 'aarch64' }}
+      - name: Set up Python for x86 cross-build
+        if: matrix.arch == 'x86'
+        id: x86-py
+        uses: actions/setup-python@v7
         with:
-          name: wheels-linux-x86_64-py${{ matrix.python.version }}
-          path: dist
-
-  linux-x86:
-    name: Linux (x86, Python ${{ matrix.python.version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        python:
-          - version: "3.10"
-            flat: "cp310-cp310"
-          - version: "3.11"
-            flat: "cp311-cp311"
-          - version: "3.12"
-            flat: "cp312-cp312"
-          - version: "3.13"
-            flat: "cp313-cp313"
-          - version: "3.14"
-            flat: "cp314-cp314"
-          - version: "3.15"
-            flat: "cp315-cp315"
-    steps:
-      - uses: actions/checkout@v7
-      - name: Set version from tag
-        if: github.event_name == 'release'
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
+          python-version: ${{ matrix.python.version }}
+          allow-prereleases: true
       - name: Install Rust x86 target
+        if: matrix.arch == 'x86'
         run: rustup target add i686-unknown-linux-gnu
-      - name: Build wheel
+      - name: Build x86 wheel
+        if: matrix.arch == 'x86'
         uses: PyO3/maturin-action@v1
         with:
           target: i686-unknown-linux-gnu
           container: off
-          args: --release --out dist --zig -i python${{ matrix.python.version }}
+          args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility manylinux_2_28
+      - name: Download typing_extensions for Python 3.10 smoke test
+        if: matrix.python.version == '3.10' && matrix.arch == 'x86'
+        run: |
+          mkdir -p wheelhouse
+          "${{ steps.x86-py.outputs.python-path }}" -m pip download --only-binary=:all: -d wheelhouse typing_extensions
+      - name: Smoke test wheel
+        run: |
+          docker run --rm --network host --platform "${{ matrix.platform }}" \
+            -v "$PWD/dist:/dist:ro" \
+            -v "$PWD:/work:ro" -w /work \
+            "${{ matrix.container }}" \
+            bash -c "
+              set -e
+              PY=/opt/python/${{ matrix.python.flat }}/bin/python
+              if [ \"${{ matrix.python.version }}\" = \"3.10\" ] && [ -d wheelhouse ]; then
+                \$PY -m pip install --no-index --find-links=wheelhouse /dist/*.whl typing_extensions
+              elif [ \"${{ matrix.python.version }}\" = \"3.10\" ]; then
+                \$PY -m pip install --no-cache-dir /dist/*.whl
+              else
+                \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
+              fi
+              \$PY -c 'import logly; logly.logger.info(\"smoke ok\"); print(\"OK:\", logly.__version__)'
+            "
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
-          name: wheels-linux-x86-py${{ matrix.python.version }}
-          path: dist
+          name: wheels-manylinux-${{ matrix.arch }}-py${{ matrix.python.version }}
+          path: dist/*.whl
 
-  linux-aarch64:
-    name: Linux (aarch64, Python ${{ matrix.python.version }})
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+  musllinux:
+    name: musllinux (${{ matrix.arch }}, Python ${{ matrix.python.version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
+      fail-fast: false
       matrix:
-        python:
-          - version: "3.10"
-            flat: "cp310-cp310"
-          - version: "3.11"
-            flat: "cp311-cp311"
-          - version: "3.12"
-            flat: "cp312-cp312"
-          - version: "3.13"
-            flat: "cp313-cp313"
-          - version: "3.14"
-            flat: "cp314-cp314"
-          - version: "3.15"
-            flat: "cp315-cp315"
-          - version: "3.14t"
-            flat: "cp314-cp314t"
-          - version: "3.15t"
-            flat: "cp315-cp315t"
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-musl
+            platform: linux/amd64
+            container: quay.io/pypa/musllinux_1_2_x86_64
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-musl
+            platform: linux/amd64
+            container: quay.io/pypa/musllinux_1_2_x86_64
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-musl
+            platform: linux/amd64
+            container: quay.io/pypa/musllinux_1_2_x86_64
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-musl
+            platform: linux/amd64
+            container: quay.io/pypa/musllinux_1_2_x86_64
+            python: { version: "3.15", flat: "cp315-cp315" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-musl
+            platform: linux/arm64
+            container: quay.io/pypa/musllinux_1_2_aarch64
+            python: { version: "3.12", flat: "cp312-cp312" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-musl
+            platform: linux/arm64
+            container: quay.io/pypa/musllinux_1_2_aarch64
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-musl
+            platform: linux/arm64
+            container: quay.io/pypa/musllinux_1_2_aarch64
+            python: { version: "3.14", flat: "cp314-cp314" }
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-musl
+            platform: linux/arm64
+            container: quay.io/pypa/musllinux_1_2_aarch64
+            python: { version: "3.15", flat: "cp315-cp315" }
+          - os: ubuntu-latest
+            arch: x86
+            target: i686-unknown-linux-musl
+            platform: linux/386
+            container: quay.io/pypa/musllinux_1_2_i686
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: armv7
+            target: armv7-unknown-linux-musleabihf
+            platform: linux/arm/v7
+            container: quay.io/pypa/musllinux_1_2_armv7l
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: ppc64le
+            target: powerpc64le-unknown-linux-musl
+            platform: linux/ppc64le
+            container: quay.io/pypa/musllinux_1_2_ppc64le
+            python: { version: "3.13", flat: "cp313-cp313" }
+          - os: ubuntu-latest
+            arch: riscv64
+            target: riscv64gc-unknown-linux-musl
+            platform: linux/riscv64
+            container: quay.io/pypa/musllinux_1_2_riscv64
+            python: { version: "3.13", flat: "cp313-cp313" }
     steps:
       - uses: actions/checkout@v7
-      - name: Set version from tag
-        if: github.event_name == 'release'
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
-      - name: Build wheel
+      - name: Set up QEMU
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 'riscv64'
+        uses: docker/setup-qemu-action@v3
+      - name: Build wheel (native container)
+        if: matrix.arch == 'x86_64' || matrix.arch == 'aarch64' || matrix.arch == 'riscv64'
         uses: PyO3/maturin-action@v1
         with:
+          container: ${{ matrix.container }}
+          manylinux: musllinux_1_2
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          sccache: "true"
-          manylinux: auto
+          sccache: "false"
+      - name: Set up Python for musl cross-build
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
+        id: musl-py
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python.version }}
+          allow-prereleases: true
+      - name: Install Rust musl target
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
+        run: rustup target add ${{ matrix.target }}
+      - name: Build musl wheel (cross with zig)
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          container: off
+          args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility musllinux_1_2
+      - name: Smoke test wheel
+        run: |
+          docker run --rm --network host --platform "${{ matrix.platform }}" \
+            -v "$PWD/dist:/dist:ro" \
+            "${{ matrix.container }}" \
+            bash -c "
+              set -e
+              PY=/opt/python/${{ matrix.python.flat }}/bin/python
+              \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
+              \$PY -c 'import logly; logly.logger.info(\"smoke ok\"); print(\"OK:\", logly.__version__)'
+            "
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
-          name: wheels-linux-aarch64-py${{ matrix.python.version }}
-          path: dist
+          name: wheels-musllinux-${{ matrix.arch }}-py${{ matrix.python.version }}
+          path: dist/*.whl
 
   windows:
     name: Windows (${{ matrix.target }}, Python ${{ matrix.python-version }})
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         target: [x64, x86]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
         exclude:
           - target: x86
             python-version: "3.14t"
           - target: x86
             python-version: "3.15t"
-          - target: x86
-            python-version: "3.16t"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: setup-python
         with:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.target }}
           allow-prereleases: true
-      - name: Set version from tag
-        if: github.event_name == 'release'
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist -i python
+          args: --release --out dist -i "${{ steps.setup-python.outputs.python-path }}"
           sccache: "true"
+      - name: Smoke test wheel
+        shell: bash
+        run: |
+          PY="${{ steps.setup-python.outputs.python-path }}"
+          "$PY" -m pip install --no-cache-dir dist/*.whl
+          "$PY" -c "import logly; logly.logger.info('smoke ok'); print('OK:', logly.__version__)"
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
           name: wheels-windows-${{ matrix.target }}-py${{ matrix.python-version }}
-          path: dist
+          path: dist/*.whl
 
   windows-arm64:
     name: Windows (arm64, Python ${{ matrix.python-version }})
     runs-on: windows-11-arm
     timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         python-version:
-          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: setup-python
         with:
           python-version: ${{ matrix.python-version }}
           architecture: arm64
           allow-prereleases: true
-      - name: Set version from tag
-        if: github.event_name == 'release'
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
           target: aarch64
-          args: --release --out dist -i python
+          args: --release --out dist -i "${{ steps.setup-python.outputs.python-path }}"
           sccache: "true"
+      - name: Smoke test wheel
+        shell: bash
+        run: |
+          PY="${{ steps.setup-python.outputs.python-path }}"
+          "$PY" -m pip install --no-cache-dir dist/*.whl
+          "$PY" -c "import logly; logly.logger.info('smoke ok'); print('OK:', logly.__version__)"
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
           name: wheels-windows-arm64-py${{ matrix.python-version }}
-          path: dist
+          path: dist/*.whl
 
   macos:
-    name: macOS (${{ matrix.python-version }})
-    runs-on: macos-26
+    name: macOS (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
+        os: [macos-26, macos-26-intel]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: setup-python
         with:
           python-version: ${{ matrix.python-version }}
           allow-prereleases: true
-      - name: Set version from tag
-        if: github.event_name == 'release'
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
-          args: --release --out dist -i python
+          args: --release --out dist -i "${{ steps.setup-python.outputs.python-path }}"
           sccache: "true"
+      - name: Smoke test wheel
+        run: |
+          PY="${{ steps.setup-python.outputs.python-path }}"
+          "$PY" -m pip install --no-cache-dir dist/*.whl
+          "$PY" -c "import logly; logly.logger.info('smoke ok'); print('OK:', logly.__version__)"
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
-          name: wheels-macos-py${{ matrix.python-version }}
-          path: dist
+          name: wheels-macos-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: dist/*.whl
+
+  abi3t:
+    name: abi3t (${{ matrix.os }}, built on 3.15t)
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: build-py
+        with:
+          python-version: "3.15t"
+          allow-prereleases: true
+      - name: Build abi3t wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          args: --release --out dist -i "${{ steps.build-py.outputs.python-path }}" --features pyo3/abi3t-py315
+          sccache: "true"
+      - name: Upload abi3t wheel (dry-run only until validated)
+        uses: actions/upload-artifact@v7
+        with:
+          name: experimental-abi3t-${{ matrix.os }}
+          path: dist/*.whl
 
   sdist:
     name: Source distribution
@@ -259,29 +663,72 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Set version from tag
-        if: github.event_name == 'release'
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Building version: $VERSION"
-          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: --out dist
+      - name: Verify sdist with twine
+        run: |
+          python -m pip install --no-cache-dir twine
+          twine check dist/*
       - name: Upload sdist
         uses: actions/upload-artifact@v7
         with:
           name: wheels-sdist
+          path: dist/*
+
+  verify-dist:
+    name: Verify all wheels and sdist
+    needs: [manylinux, musllinux, windows, windows-arm64, macos, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          merge-multiple: true
           path: dist
+      - name: List, version-check, and validate artifacts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -e
+          ls -lh dist/
+          python3 -c '
+          import os, pathlib, re, sys
+          txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r"\[workspace\.package\][\s\S]*?^version\s*=\s*\"([^\"]+)\"", txt, flags=re.M)
+          if not m:
+              sys.exit("Could not find [workspace.package].version in Cargo.toml")
+          expected = m.group(1)
+          if os.environ["EVENT_NAME"] == "release":
+              tag_ver = os.environ["REF_NAME"].removeprefix("v")
+              if tag_ver != expected:
+                  sys.exit(f"Tag version {tag_ver} != Cargo.toml {expected}")
+          files = sorted(p.name for p in pathlib.Path("dist").iterdir() if p.is_file())
+          if not files:
+              sys.exit("No artifacts found in dist/")
+          for name in files:
+              if f"-{expected}-" not in name and f"-{expected}." not in name:
+                  sys.exit(f"Artifact version mismatch (expected {expected}): {name}")
+          print(f"Verified {len(files)} artifacts match version {expected}")
+          '
+          python -m pip install --no-cache-dir twine
+          twine check dist/*
 
   publish-pypi:
     name: Publish to PyPI
     if: github.event_name == 'release'
-    needs: [linux-x86_64, linux-x86, linux-aarch64, windows, windows-arm64, macos, sdist]
+    needs: [verify-release, test, verify-dist]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Required for PyPI Trusted Publishing. Scoped strictly to this job.
+      id-token: write
     environment:
       name: pypi
       url: https://pypi.org/project/logly/

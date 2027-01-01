@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from logly.integrations.seq import SeqSink
 
 
 class TestSeqSinkInit:
@@ -180,3 +186,35 @@ class TestSeqSinkFlushClose:
 
         sink = SeqSink("http://localhost:5341")
         sink.close()
+
+
+def test_seq_uses_rendered_message_field_and_reports_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payloads: list[dict[str, Any]] = []
+
+    class _Resp:
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def read(self) -> bytes:
+            return b"{}"
+
+    def _fake_open(req: urllib.request.Request, timeout: float = 5.0) -> _Resp:
+        assert isinstance(req.data, bytes)
+        payloads.append(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+
+    sink = SeqSink(server_url="http://127.0.0.1:5341")
+    with patch("urllib.request.urlopen", side_effect=_fake_open):
+        sink.write("literal {brace} value")
+
+    assert payloads[0]["@m"] == "literal {brace} value"
+    assert "MessageTemplate" not in payloads[0]
+
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
+        sink.write("fail")
+    assert "SeqSink" in capsys.readouterr().err

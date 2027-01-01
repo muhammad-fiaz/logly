@@ -327,7 +327,7 @@ pub fn parse_size(text: &str) -> u64 {
     let suffix = &cleaned[number_part.len()..];
     let suffix_str = if suffix.is_empty() { "b" } else { suffix };
     let number: u64 = number_part.parse().unwrap_or(0);
-    number * units.get(suffix_str).unwrap_or(&1)
+    number.saturating_mul(*units.get(suffix_str).unwrap_or(&1))
 }
 
 /// Reads environment variables with the `LOGLY_` prefix and returns config overrides.
@@ -547,6 +547,11 @@ pub fn resolve_retention_policy(value: &str) -> LoglyResult<RetentionPolicy> {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     let num: u64 = num_str.parse().unwrap_or(0);
+    if num == 0 {
+        return Err(LoglyError::Config(format!(
+            "invalid retention specification: {value}"
+        )));
+    }
     // Try full word forms first (longest first to avoid suffix collisions)
     if text.ends_with(" years")
         || text.ends_with(" year")
@@ -555,37 +560,37 @@ pub fn resolve_retention_policy(value: &str) -> LoglyResult<RetentionPolicy> {
     {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 31_536_000),
+            seconds: Some(num.saturating_mul(31_536_000)),
         });
     }
     if text.ends_with(" months") || text.ends_with(" month") {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 2_592_000),
+            seconds: Some(num.saturating_mul(2_592_000)),
         });
     }
     if text.ends_with(" weeks") || text.ends_with(" week") {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 604_800),
+            seconds: Some(num.saturating_mul(604_800)),
         });
     }
     if text.ends_with(" minutes") || text.ends_with(" minute") {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 60),
+            seconds: Some(num.saturating_mul(60)),
         });
     }
     if text.ends_with(" days") || text.ends_with(" day") {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 86_400),
+            seconds: Some(num.saturating_mul(86_400)),
         });
     }
     if text.ends_with(" hours") || text.ends_with(" hour") {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 3_600),
+            seconds: Some(num.saturating_mul(3_600)),
         });
     }
     if text.ends_with(" seconds") || text.ends_with(" second") {
@@ -598,28 +603,28 @@ pub fn resolve_retention_policy(value: &str) -> LoglyResult<RetentionPolicy> {
     if text.ends_with("min") {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 60),
+            seconds: Some(num.saturating_mul(60)),
         });
     }
-    if num > 0 && text.ends_with('w') {
+    if text.ends_with('w') {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 604_800),
+            seconds: Some(num.saturating_mul(604_800)),
         });
     }
-    if num > 0 && text.ends_with('d') {
+    if text.ends_with('d') {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 86_400),
+            seconds: Some(num.saturating_mul(86_400)),
         });
     }
-    if num > 0 && text.ends_with('h') {
+    if text.ends_with('h') {
         return Ok(RetentionPolicy {
             count: None,
-            seconds: Some(num * 3_600),
+            seconds: Some(num.saturating_mul(3_600)),
         });
     }
-    if num > 0 && text.ends_with('s') {
+    if text.ends_with('s') {
         return Ok(RetentionPolicy {
             count: None,
             seconds: Some(num),
@@ -643,14 +648,26 @@ fn parse_time_quantity(text: &str) -> Option<u64> {
     let unit = text[num_str.len()..].trim();
     match unit {
         "second" | "seconds" | "sec" | "secs" => Some(num),
-        "minute" | "minutes" | "min" | "mins" => Some(num * 60),
-        "hour" | "hours" | "hr" | "hrs" => Some(num * 3_600),
-        "day" | "days" => Some(num * 86_400),
-        "week" | "weeks" | "wk" | "wks" => Some(num * 604_800),
-        "month" | "months" => Some(num * 2_592_000),
-        "year" | "years" | "yr" | "yrs" => Some(num * 31_536_000),
+        "minute" | "minutes" | "min" | "mins" => Some(num.saturating_mul(60)),
+        "hour" | "hours" | "hr" | "hrs" => Some(num.saturating_mul(3_600)),
+        "day" | "days" => Some(num.saturating_mul(86_400)),
+        "week" | "weeks" | "wk" | "wks" => Some(num.saturating_mul(604_800)),
+        "month" | "months" => Some(num.saturating_mul(2_592_000)),
+        "year" | "years" | "yr" | "yrs" => Some(num.saturating_mul(31_536_000)),
         _ => None,
     }
+}
+
+fn is_valid_clock_spec(time_part: &str) -> bool {
+    if !time_part.contains(':') || time_part.len() > 5 {
+        return false;
+    }
+    let parts: Vec<&str> = time_part.split(':').collect();
+    parts.len() == 2
+        && matches!(
+            (parts[0].parse::<u32>(), parts[1].parse::<u32>()),
+            (Ok(h), Ok(m)) if h <= 23 && m <= 59
+        )
 }
 
 /// Parses a rotation policy to its string representation.
@@ -697,11 +714,13 @@ pub fn parse_rotation_to_str(value: &str) -> LoglyResult<String> {
             ("saturday", 5),
             ("sunday", 6),
         ];
-        if let Some((_, val)) = weekdays.iter().find(|(d, _)| *d == day_part) {
+        if let Some((_, val)) = weekdays.iter().find(|(d, _)| *d == day_part)
+            && is_valid_clock_spec(time_part)
+        {
             return Ok(format!("weekday_clock:{val}:{time_part}"));
         }
     }
-    if text.contains(':') && text.len() <= 5 {
+    if is_valid_clock_spec(&text) {
         return Ok(format!("clock:{}", value.trim()));
     }
     let weekdays = [
@@ -718,8 +737,12 @@ pub fn parse_rotation_to_str(value: &str) -> LoglyResult<String> {
             return Ok(format!("weekday:{val}"));
         }
     }
+    let has_size_suffix = ["kib", "mib", "gib", "kb", "mb", "gb", "b"]
+        .iter()
+        .any(|suffix| text.ends_with(suffix));
+    let is_pure_number = text.parse::<u64>().is_ok();
     let bytes = parse_size(&text);
-    if bytes > 0 {
+    if (has_size_suffix || is_pure_number) && bytes > 0 {
         return Ok(format!("size:{bytes}"));
     }
     Err(LoglyError::Config(format!(
@@ -1124,5 +1147,32 @@ mod tests {
         assert_eq!(CompressionCodec::Bz2.to_string(), "bz2");
         assert_eq!(CompressionCodec::Xz.to_string(), "xz");
         assert_eq!(CompressionCodec::Zstd.to_string(), "zstd");
+    }
+
+    #[test]
+    fn parse_size_saturates_instead_of_overflowing() {
+        assert_eq!(parse_size("18446744073709551615 GB"), u64::MAX);
+    }
+
+    #[test]
+    fn parse_retention_saturates_and_rejects_non_numeric_units() {
+        assert_eq!(
+            resolve_retention_policy("9999999999999999 years")
+                .unwrap()
+                .seconds,
+            Some(u64::MAX)
+        );
+        assert!(resolve_retention_policy("abc years").is_err());
+        assert!(resolve_retention_policy("0 days").is_err());
+    }
+
+    #[test]
+    fn parse_rotation_to_str_validates_clock_specs() {
+        assert!(parse_rotation_to_str("friday at 99:99").is_err());
+        assert!(parse_rotation_to_str("25:99").is_err());
+        assert_eq!(
+            parse_rotation_to_str("friday at 18:00").unwrap(),
+            "weekday_clock:4:18:00"
+        );
     }
 }

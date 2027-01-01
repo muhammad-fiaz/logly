@@ -59,43 +59,121 @@ pub trait Formatter: Send + Sync {
     /// Implementations return an error when rendering fails (e.g., template
     /// syntax errors, I/O failures).
     fn format(&self, record: &LogRecord) -> LoglyResult<String>;
+
+    /// Formats one record with optional markup styling.
+    ///
+    /// The default implementation delegates to [`format`](Self::format) so
+    /// formatters that emit already-rendered text or structured payloads
+    /// (such as JSON or custom callbacks) are never re-parsed as markup.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return an error when rendering fails.
+    fn format_styled(&self, record: &LogRecord, _colorize: bool) -> LoglyResult<String> {
+        self.format(record)
+    }
+
+    /// Returns `true` when this formatter always emits `record.message`
+    /// verbatim (with no template prefix, suffix, or metadata tokens).
+    fn is_plain_message_only(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Debug)]
+enum TemplateSegment {
+    Literal(String),
+    Message,
+    Level,
+    Name,
+    Extra(String),
+    Token { name: String, spec: String },
+}
+
+fn compile_template(template: &str) -> Vec<TemplateSegment> {
+    let mut segments = Vec::new();
+    let mut literal = String::new();
+    let mut chars = template.chars().peekable();
+
+    let flush_lit = |buf: &mut String, out: &mut Vec<TemplateSegment>| {
+        if !buf.is_empty() {
+            out.push(TemplateSegment::Literal(std::mem::take(buf)));
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        if ch == '{' {
+            if chars.peek() == Some(&'{') {
+                literal.push('{');
+                chars.next();
+                continue;
+            }
+            flush_lit(&mut literal, &mut segments);
+            let mut token = String::new();
+            let mut spec = String::new();
+            let mut in_spec = false;
+            let mut closed = false;
+            for c in chars.by_ref() {
+                if c == '}' {
+                    closed = true;
+                    break;
+                } else if c == ':' && !in_spec {
+                    in_spec = true;
+                } else if in_spec {
+                    spec.push(c);
+                } else {
+                    token.push(c);
+                }
+            }
+            if !closed {
+                let mut raw = String::from("{");
+                raw.push_str(&token);
+                if in_spec {
+                    raw.push(':');
+                    raw.push_str(&spec);
+                }
+                segments.push(TemplateSegment::Literal(raw));
+                continue;
+            }
+            if spec.is_empty() {
+                match token.as_str() {
+                    "message" => segments.push(TemplateSegment::Message),
+                    "level" => segments.push(TemplateSegment::Level),
+                    "name" => segments.push(TemplateSegment::Name),
+                    t if t.starts_with("extra[") && t.ends_with(']') => {
+                        segments.push(TemplateSegment::Extra(t[6..t.len() - 1].to_owned()));
+                    }
+                    t if t.starts_with("extra.") => {
+                        segments.push(TemplateSegment::Extra(t[6..].to_owned()));
+                    }
+                    _ => segments.push(TemplateSegment::Token { name: token, spec }),
+                }
+            } else {
+                segments.push(TemplateSegment::Token { name: token, spec });
+            }
+        } else if ch == '}' {
+            if chars.peek() == Some(&'}') {
+                chars.next();
+            }
+            literal.push('}');
+        } else {
+            literal.push(ch);
+        }
+    }
+    flush_lit(&mut literal, &mut segments);
+    segments
 }
 
 /// Placeholder-based formatter with full Python-style format spec support.
-///
-/// Supports:
-/// - `{time}`, `{time:FORMAT}` — formatted timestamp
-/// - `{level}`, `{level:<8}`, `{level:>8}` — level name with alignment
-/// - `{message}` — log message
-/// - `{name}` — logger name
-/// - `{file}` — source file path
-/// - `{line}` — source line number
-/// - `{function}` — function name
-/// - `{thread}` — thread name
-/// - `{process}` — process ID
-/// - `{extra[key]}`, `{extra.key}` — bound context value
-///
-/// Format specs follow Python's `str.format()` mini-language:
-/// - `<` left-align, `>` right-align, `^` center
-/// - Width: `{level:<8}` pads to 8 chars
-/// - Fill: `{level:*<8}` pads with `*`
-///
-/// # Examples
-///
-/// ```rust
-/// use format::{TemplateFormatter, Formatter};
-/// use levels::LogLevel;
-/// use record::LogRecord;
-///
-/// let fmt = TemplateFormatter::new("{level:<8} | {message}");
-/// let record = LogRecord::builder(LogLevel::new("INFO", 20, None), "started").build();
-/// let output = fmt.format(&record).unwrap();
-/// assert_eq!(output, "INFO     | started");
-/// ```
 #[derive(Clone, Debug)]
 pub struct TemplateFormatter {
     template: String,
     timestamp_format: String,
+    timestamp_strftime: String,
+    segments: Vec<TemplateSegment>,
+    plain_message_only: bool,
+    has_exception_token: bool,
+    has_markup: bool,
 }
 
 impl TemplateFormatter {
@@ -104,9 +182,19 @@ impl TemplateFormatter {
     /// The default timestamp format is `"%Y-%m-%d %H:%M:%S"`.
     #[must_use]
     pub fn new(template: impl Into<String>) -> Self {
+        let template = template.into();
+        let plain_message_only = template == "{message}";
+        let has_exception_token = template.contains("{exception");
+        let has_markup = template.contains('<');
+        let segments = compile_template(&template);
         Self {
-            template: template.into(),
+            template,
             timestamp_format: String::from("%Y-%m-%d %H:%M:%S"),
+            timestamp_strftime: String::from("%Y-%m-%d %H:%M:%S"),
+            segments,
+            plain_message_only,
+            has_exception_token,
+            has_markup,
         }
     }
 
@@ -117,7 +205,9 @@ impl TemplateFormatter {
     /// full token reference.
     #[must_use]
     pub fn with_timestamp_format(mut self, format: impl Into<String>) -> Self {
-        self.timestamp_format = format.into();
+        let raw = format.into();
+        self.timestamp_strftime = convert_time_tokens(&raw);
+        self.timestamp_format = raw;
         self
     }
 }
@@ -147,31 +237,27 @@ fn parse_format_spec(spec: &str) -> (char, usize, char) {
 
     let mut fill_char = ' ';
     let mut align = '<';
-    let rest;
+    let mut chars = spec.chars();
+    let first = chars.next().unwrap_or(' ');
+    let second = chars.next();
 
-    // Check for fill + align pattern: [fill][align][width]
-    let first = spec.as_bytes()[0];
-    let second_opt = spec.as_bytes().get(1).copied();
-
-    match (first, second_opt) {
-        // fill_char + align: e.g. "*^" or " >"
-        (_, Some(align_byte @ (b'<' | b'>' | b'^')))
-            if first != b'<' && first != b'>' && first != b'^' && !first.is_ascii_digit() =>
+    let rest = match (first, second) {
+        // fill_char + align: e.g. "*^", "·<", or " >"
+        (f, Some(a @ ('<' | '>' | '^')))
+            if f != '<' && f != '>' && f != '^' && !f.is_ascii_digit() =>
         {
-            fill_char = first as char;
-            align = align_byte as char;
-            rest = &spec[2..];
+            fill_char = f;
+            align = a;
+            chars.as_str()
         }
         // align + width: e.g. "<8", ">10"
-        (b'<' | b'>' | b'^', _) => {
-            align = first as char;
-            rest = &spec[1..];
+        ('<' | '>' | '^', _) => {
+            align = first;
+            &spec[first.len_utf8()..]
         }
         // width only: e.g. "8"
-        _ => {
-            rest = spec;
-        }
-    }
+        _ => spec,
+    };
 
     let width = rest.parse().unwrap_or(0);
     (align, width, fill_char)
@@ -189,7 +275,7 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
     if width == 0 {
         return value.to_owned();
     }
-    let len = value.len();
+    let len = value.chars().count();
     if len >= width {
         return value.to_owned();
     }
@@ -234,9 +320,13 @@ fn resolve_token<'a>(
     name: &'a str,
     record: &'a LogRecord,
     timestamp_format: &'a str,
+    timestamp_strftime: Option<&'a str>,
 ) -> Option<String> {
     match name {
-        "time" => Some(format_timestamp(record, timestamp_format)),
+        "time" => Some(match timestamp_strftime {
+            Some(strftime) => format_timestamp_strftime(record, strftime, timestamp_format),
+            None => format_timestamp(record, timestamp_format),
+        }),
         "level" => Some(record.level.name().to_owned()),
         "level_no" => Some(record.level.priority().to_string()),
         "level_icon" => Some(record.level.icon().unwrap_or("").to_owned()),
@@ -249,6 +339,11 @@ fn resolve_token<'a>(
         "module" => Some(record.module.as_deref().unwrap_or("").to_owned()),
         "thread" => Some(record.thread_name.as_deref().unwrap_or("").to_owned()),
         "process" => Some(record.process_id.to_string()),
+        "elapsed" => Some(
+            record
+                .elapsed_secs
+                .map_or_else(String::new, |secs| format!("{secs:.3}s")),
+        ),
         "exception" => Some(record.exception.clone().unwrap_or_default()),
         "file_line" | "file_line_col" => {
             let file = record.file.as_deref()?;
@@ -324,86 +419,105 @@ fn resolve_token<'a>(
     }
 }
 
-/// Formats the template by replacing `{token}` and `{token:spec}` placeholders.
-///
-/// Supports escaped braces: `{{` produces a literal `{`, and `}}` produces a
-/// literal `}`. Unknown tokens are preserved as-is (e.g., `{unknown}`).
-fn format_template(template: &str, record: &LogRecord, timestamp_format: &str) -> String {
-    let mut result = String::with_capacity(template.len());
-    let mut chars = template.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '{' {
-            // Check for escaped brace: {{ -> {
-            if chars.peek() == Some(&'{') {
-                result.push('{');
-                chars.next();
-                continue;
+impl TemplateFormatter {
+    fn render_compiled(&self, record: &LogRecord, style_colorize: Option<bool>) -> String {
+        if self.plain_message_only {
+            let mut out = if record.colors
+                && let Some(colorize) = style_colorize
+            {
+                color::parse_log_markup_preserving_unknown(&record.level, &record.message, colorize)
+            } else {
+                record.message.clone()
+            };
+            if style_colorize == Some(true) && !self.has_markup {
+                out = color::paint(&record.level, &out, true);
             }
+            self.append_exception(record, &mut out);
+            return out;
+        }
 
-            // Read token name until } or :
-            let mut token = String::new();
-            let mut spec = String::new();
-            let mut in_spec = false;
-
-            for c in chars.by_ref() {
-                if c == '}' {
-                    break;
-                } else if c == ':' && !in_spec {
-                    in_spec = true;
-                } else if in_spec {
-                    spec.push(c);
-                } else {
-                    token.push(c);
+        let mut output = String::with_capacity(self.template.len() + record.message.len() + 16);
+        for seg in &self.segments {
+            match seg {
+                TemplateSegment::Literal(lit) => {
+                    if let Some(colorize) = style_colorize {
+                        let rendered = color::parse_log_markup_preserving_unknown(
+                            &record.level,
+                            lit,
+                            colorize,
+                        );
+                        output.push_str(&rendered);
+                    } else {
+                        output.push_str(lit);
+                    }
+                }
+                TemplateSegment::Message => {
+                    if record.colors
+                        && let Some(colorize) = style_colorize
+                    {
+                        let rendered = color::parse_log_markup_preserving_unknown(
+                            &record.level,
+                            &record.message,
+                            colorize,
+                        );
+                        output.push_str(&rendered);
+                    } else {
+                        output.push_str(&record.message);
+                    }
+                }
+                TemplateSegment::Level => output.push_str(record.level.name()),
+                TemplateSegment::Name => output.push_str(&record.name),
+                TemplateSegment::Extra(key) => {
+                    if let Some(val) = record.extra.get(key) {
+                        output.push_str(val);
+                    } else {
+                        output.push_str("{extra[");
+                        output.push_str(key);
+                        output.push_str("]}");
+                    }
+                }
+                TemplateSegment::Token { name, spec } => {
+                    let (ts_fmt, ts_strftime) = if name == "time" && !spec.is_empty() {
+                        (spec.as_str(), None)
+                    } else {
+                        (
+                            self.timestamp_format.as_str(),
+                            Some(self.timestamp_strftime.as_str()),
+                        )
+                    };
+                    let mut value = resolve_token(name, record, ts_fmt, ts_strftime)
+                        .unwrap_or_else(|| format!("{{{name}}}"));
+                    if name == "message"
+                        && record.colors
+                        && let Some(colorize) = style_colorize
+                    {
+                        value = color::parse_log_markup_preserving_unknown(
+                            &record.level,
+                            &value,
+                            colorize,
+                        );
+                    }
+                    if spec.is_empty() || name == "time" {
+                        output.push_str(&value);
+                    } else {
+                        output.push_str(&apply_format_spec(&value, spec));
+                    }
                 }
             }
-
-            // Resolve token value
-            let ts_fmt = if token == "time" && !spec.is_empty() {
-                &spec
-            } else {
-                timestamp_format
-            };
-            let value =
-                resolve_token(&token, record, ts_fmt).unwrap_or_else(|| format!("{{{token}}}"));
-
-            // Apply format spec
-            if spec.is_empty() {
-                result.push_str(&value);
-            } else {
-                result.push_str(&apply_format_spec(&value, &spec));
-            }
-        } else if ch == '}' {
-            // Check for escaped brace: }} -> }
-            if chars.peek() == Some(&'}') {
-                result.push('}');
-                chars.next();
-            } else {
-                result.push('}');
-            }
-        } else {
-            result.push(ch);
         }
+        if style_colorize == Some(true) && !self.has_markup {
+            output = color::paint(&record.level, &output, true);
+        }
+        self.append_exception(record, &mut output);
+        output
     }
 
-    result
-}
-
-impl Formatter for TemplateFormatter {
-    fn format(&self, record: &LogRecord) -> LoglyResult<String> {
-        let mut output = format_template(&self.template, record, &self.timestamp_format);
-        // An attached exception must always be visible, even when the
-        // template does not contain an `{exception}` token
-        // (e.g. the default format). See issues #135 and #136.
-        // Skipped when the template already renders `{exception}`, when the
-        // payload is the legacy `"exception=True"` placeholder, or when the
-        // message already carries the traceback (Python-side fallback in
-        // `Logger.log` folds it into the message for pre-0.2.4 engines).
+    fn append_exception(&self, record: &LogRecord, output: &mut String) {
         if let Some(ref exc) = record.exception {
             let trimmed = exc.trim();
             if !trimmed.is_empty()
                 && trimmed != "exception=True"
-                && !self.template.contains("{exception")
+                && !self.has_exception_token
                 && !output.contains(trimmed)
                 && !record.message.contains(trimmed)
             {
@@ -411,7 +525,19 @@ impl Formatter for TemplateFormatter {
                 output.push_str(trimmed);
             }
         }
-        Ok(output)
+    }
+}
+
+impl Formatter for TemplateFormatter {
+    fn is_plain_message_only(&self) -> bool {
+        self.plain_message_only
+    }
+    fn format(&self, record: &LogRecord) -> LoglyResult<String> {
+        Ok(self.render_compiled(record, None))
+    }
+
+    fn format_styled(&self, record: &LogRecord, colorize: bool) -> LoglyResult<String> {
+        Ok(self.render_compiled(record, Some(colorize)))
     }
 }
 
@@ -529,6 +655,66 @@ pub fn convert_time_tokens(format: &str) -> String {
     result
 }
 
+/// Formats a timestamp using a pre-converted strftime format string, caching
+/// the whole-second local datetime prefix per thread for common formats.
+fn format_timestamp_strftime(record: &LogRecord, strftime_fmt: &str, original_fmt: &str) -> String {
+    let duration = record
+        .timestamp
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = duration.as_secs().cast_signed();
+    let nsecs = duration.subsec_nanos();
+
+    if strftime_fmt == "%Y-%m-%dT%H:%M:%S%.3f%z" {
+        let mut out = String::with_capacity(28);
+        write_json_timestamp(secs, nsecs, &mut out);
+        return out;
+    }
+
+    let dt: DateTime<Local> = DateTime::from_timestamp(secs, nsecs)
+        .unwrap_or_default()
+        .into();
+    let mut rendered = String::new();
+    if std::fmt::Write::write_fmt(&mut rendered, format_args!("{}", dt.format(strftime_fmt)))
+        .is_ok()
+    {
+        rendered
+    } else {
+        original_fmt.to_owned()
+    }
+}
+
+fn write_json_timestamp(secs: i64, nsecs: u32, out: &mut String) {
+    use std::cell::RefCell;
+    use std::fmt::Write;
+    thread_local! {
+        static CACHE: RefCell<(i64, String, String)> = const {
+            RefCell::new((i64::MIN, String::new(), String::new()))
+        };
+    }
+    let millis = nsecs / 1_000_000;
+    CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.0 != secs {
+            let dt: DateTime<Local> = DateTime::from_timestamp(secs, 0).unwrap_or_default().into();
+            cache.0 = secs;
+            cache.1.clear();
+            let _ = write!(cache.1, "{}", dt.format("%Y-%m-%dT%H:%M:%S"));
+            cache.2.clear();
+            let _ = write!(cache.2, "{}", dt.format("%z"));
+        }
+        out.push_str(&cache.1);
+        out.push('.');
+        let d0 = b'0' + u8::try_from((millis / 100) % 10).unwrap_or(0);
+        let d1 = b'0' + u8::try_from((millis / 10) % 10).unwrap_or(0);
+        let d2 = b'0' + u8::try_from(millis % 10).unwrap_or(0);
+        out.push(d0 as char);
+        out.push(d1 as char);
+        out.push(d2 as char);
+        out.push_str(&cache.2);
+    });
+}
+
 /// Formats a timestamp using the given format string.
 ///
 /// Supports both brace-style tokens (`YYYY`, `MM`, `DD`, etc.) and
@@ -552,17 +738,8 @@ pub fn convert_time_tokens(format: &str) -> String {
 /// ```
 #[must_use]
 pub fn format_timestamp(record: &LogRecord, format: &str) -> String {
-    let duration = record
-        .timestamp
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs().cast_signed();
-    let nsecs = duration.subsec_nanos();
-    let dt: DateTime<Local> = DateTime::from_timestamp(secs, nsecs)
-        .unwrap_or_default()
-        .into();
     let strftime_fmt = convert_time_tokens(format);
-    dt.format(&strftime_fmt).to_string()
+    format_timestamp_strftime(record, &strftime_fmt, format)
 }
 
 /// Minimal JSON formatter for structured sinks.
@@ -665,12 +842,84 @@ impl Default for JsonFormatter {
     }
 }
 
+impl JsonFormatter {
+    fn format_compact(&self, record: &LogRecord) -> String {
+        use std::fmt::Write;
+        let duration = record
+            .timestamp
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = duration.as_secs().cast_signed();
+        let nsecs = duration.subsec_nanos();
+        let mut out = String::with_capacity(224 + record.message.len());
+        out.push_str("{\"time\":\"");
+        write_json_timestamp(secs, nsecs, &mut out);
+        out.push_str("\",\"level\":");
+        write_json_escaped(&mut out, record.level.name(), self.ensure_ascii);
+        out.push_str(",\"message\":");
+        write_json_escaped(&mut out, &record.message, self.ensure_ascii);
+        out.push_str(",\"name\":");
+        write_json_escaped(&mut out, &record.name, self.ensure_ascii);
+        out.push_str(",\"process\":");
+        let _ = write!(out, "{}", record.process_id);
+        if let Some(ref file_path) = record.file {
+            let file_name = std::path::Path::new(file_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(file_path);
+            out.push_str(",\"file\":{\"name\":");
+            write_json_escaped(&mut out, file_name, self.ensure_ascii);
+            out.push_str(",\"path\":");
+            write_json_escaped(&mut out, file_path, self.ensure_ascii);
+            out.push('}');
+        }
+        if let Some(line) = record.line {
+            out.push_str(",\"line\":");
+            let _ = write!(out, "{line}");
+        }
+        if let Some(ref function) = record.function {
+            out.push_str(",\"function\":");
+            write_json_escaped(&mut out, function, self.ensure_ascii);
+        }
+        if let Some(ref module) = record.module {
+            out.push_str(",\"module\":");
+            write_json_escaped(&mut out, module, self.ensure_ascii);
+        }
+        if let Some(ref thread) = record.thread_name {
+            out.push_str(",\"thread\":");
+            write_json_escaped(&mut out, thread, self.ensure_ascii);
+        }
+        if !record.extra.is_empty() {
+            out.push_str(",\"extra\":{");
+            for (i, (k, v)) in record.extra.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json_escaped(&mut out, k, self.ensure_ascii);
+                out.push(':');
+                write_json_escaped(&mut out, v, self.ensure_ascii);
+            }
+            out.push('}');
+        }
+        if let Some(ref exc) = record.exception {
+            out.push_str(",\"exception\":");
+            write_json_escaped(&mut out, exc, self.ensure_ascii);
+        }
+        out.push('}');
+        out
+    }
+}
+
 impl Formatter for JsonFormatter {
     fn format(&self, record: &LogRecord) -> LoglyResult<String> {
+        const JSON_TIMESTAMP_FMT: &str = "%Y-%m-%dT%H:%M:%S%.3f%z";
+        if !self.pretty && !self.sort_keys && self.separators.is_none() {
+            return Ok(self.format_compact(record));
+        }
         let esc = |s: &str| escape_json_with_ascii(s, self.ensure_ascii);
         let mut fields: Vec<(String, String)> = Vec::with_capacity(12);
 
-        let timestamp = format_timestamp(record, "%Y-%m-%dT%H:%M:%S%.3f%z");
+        let timestamp = format_timestamp_strftime(record, JSON_TIMESTAMP_FMT, JSON_TIMESTAMP_FMT);
         fields.push(("time".to_owned(), esc(&timestamp)));
         fields.push(("level".to_owned(), esc(record.level.name())));
         fields.push(("message".to_owned(), esc(&record.message)));
@@ -858,10 +1107,8 @@ pub fn escape_json(s: &str) -> String {
     escape_json_with_ascii(s, false)
 }
 
-/// Escapes a string for JSON output, optionally escaping non-ASCII characters as `\uXXXX`.
-#[must_use]
-pub fn escape_json_with_ascii(s: &str, ensure_ascii: bool) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+/// Appends a JSON-escaped quoted string directly to `out`.
+fn write_json_escaped(out: &mut String, s: &str, ensure_ascii: bool) {
     out.push('"');
     for c in s.chars() {
         match c {
@@ -890,6 +1137,13 @@ pub fn escape_json_with_ascii(s: &str, ensure_ascii: bool) -> String {
         }
     }
     out.push('"');
+}
+
+/// Escapes a string for JSON output, optionally escaping non-ASCII characters as `\uXXXX`.
+#[must_use]
+pub fn escape_json_with_ascii(s: &str, ensure_ascii: bool) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    write_json_escaped(&mut out, s, ensure_ascii);
     out
 }
 
@@ -1416,5 +1670,35 @@ mod tests {
         assert_ne!(ts, "");
         // Should contain a dot before milliseconds
         assert!(ts.contains('.'));
+    }
+
+    #[test]
+    fn format_timestamp_invalid_strftime_does_not_panic() {
+        let record = info_record("test");
+        assert_eq!(format_timestamp(&record, "%Q"), "%Q");
+        assert_eq!(format_timestamp(&record, "%"), "%");
+    }
+
+    #[test]
+    fn format_spec_unicode_width_and_fill() {
+        assert_eq!(apply_format_spec("é", "·<5"), "é····");
+        assert_eq!(apply_format_spec("é", "<5"), "é    ");
+        assert_eq!(apply_format_spec("é", ">5"), "    é");
+        assert_eq!(apply_format_spec("é", "^5"), "  é  ");
+    }
+
+    #[test]
+    fn template_unclosed_brace_preserved_literally() {
+        let fmt = TemplateFormatter::new("{level}|{unclosed");
+        let record = info_record("msg");
+        assert_eq!(fmt.format(&record).unwrap(), "INFO|{unclosed");
+    }
+
+    #[test]
+    fn template_elapsed_token_resolved() {
+        let mut record = info_record("msg");
+        record.elapsed_secs = Some(1.25);
+        let fmt = TemplateFormatter::new("{elapsed}");
+        assert_eq!(fmt.format(&record).unwrap(), "1.250s");
     }
 }

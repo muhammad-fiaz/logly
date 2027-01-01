@@ -78,3 +78,14 @@ app = Starlette(
 )
 app.add_middleware(LoglyMiddleware)
 ```
+
+## Parameters (`LoglyMiddleware`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `app` | `Callable[..., Any]` | required |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Missing `starlette` raises `ImportError` naming `logly[starlette]`. Unhandled application exceptions are logged with traceback context and re-raised.

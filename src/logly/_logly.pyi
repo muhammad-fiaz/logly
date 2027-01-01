@@ -63,6 +63,8 @@ class _Logger:
         serialize: bool = False,
         pretty_json: bool | PrettyJsonConfig | None = None,
         enqueue: bool = False,
+        enqueue_capacity: int = 1000,
+        enqueue_policy: str = "drop_newest",
         rotation: Any | None = None,
         retention: Any | None = None,
         compression: Any | None = None,
@@ -110,6 +112,9 @@ class _Logger:
             sink_id: The sink ID to remove. If ``None``, removes all sinks.
         """
         ...
+    def dropped_count(self, sink_id: int | None = None) -> int:
+        """Return dropped record count for one sink or summed across all sinks."""
+        ...
     def complete(self) -> None:
         """Wait for all enqueued messages to be processed.
 
@@ -145,6 +150,12 @@ class _Logger:
             level: Level name (e.g. ``"INFO"``, ``"ERROR"``).
             message: The log message text.
         """
+        ...
+    def log_plain(self, level: str, message: str, name: str) -> None:
+        """Fast positional path for plain messages without metadata."""
+        ...
+    def log_ctx(self, level: str, message: str, name: str, extra: dict[str, str]) -> None:
+        """Fast positional path for messages with string extra fields."""
         ...
     def log_structured(
         self,

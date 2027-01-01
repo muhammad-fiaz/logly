@@ -76,3 +76,14 @@ log.info("user_login", user_id=123, ip="192.168.1.1")
 log.warning("rate_limit_exceeded", endpoint="/api/users")
 log.error("database_connection_failed", host="db.example.com")
 ```
+
+## Parameters (`LoglyRenderer`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `level` | `str` | `'INFO'` |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Missing `structlog` raises `ImportError` naming `logly[structlog]`. `logly_processor(logger_name=...)` falls back to the configured name when an event does not provide one.

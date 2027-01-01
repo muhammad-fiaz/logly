@@ -73,10 +73,6 @@ Install integrations with extras::
     uv add logly[kafka]         # Kafka
     uv add logly[mongodb]       # MongoDB
     uv add logly[postgresql]    # PostgreSQL
-    uv add logly[discord]       # Discord
-    uv add logly[slack]         # Slack
-    uv add logly[email]         # Email
-    uv add logly[http]          # HTTP
     uv add logly[click]         # Click
     uv add logly[typer]         # Typer
     uv add logly[apscheduler]   # APScheduler
@@ -87,7 +83,7 @@ Install integrations with extras::
     uv add logly[azure]         # Azure Monitor
     uv add logly[newrelic]      # New Relic
     # Built-in (no extra needed): stdlib, propagate, http, email,
-    # datadog, seq, telemetry, loki, logstash, graylog
+    # discord, slack, datadog, seq, telemetry, loki, logstash, graylog
 
     # pip
     pip install "logly[fastapi]"

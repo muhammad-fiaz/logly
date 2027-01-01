@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 from unittest.mock import MagicMock, patch
 
@@ -161,3 +162,17 @@ class TestDatadogSinkClose:
     def test_close_noop(self) -> None:
         sink = DatadogSink(api_key="key")
         sink.close()
+
+
+def test_datadog_validates_site_and_reports_error_without_key(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(ValueError, match="site"):
+        DatadogSink(api_key="DD_SECRET_KEY", site="https://evil.invalid/path")
+
+    sink = DatadogSink(api_key="DD_SECRET_KEY")
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("DD_SECRET_KEY boom")):
+        sink.write("hello")
+    err = capsys.readouterr().err
+    assert "DatadogSink" in err
+    assert "DD_SECRET_KEY" not in err

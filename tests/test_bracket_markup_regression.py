@@ -205,8 +205,8 @@ class TestValidMarkupStillWorks:
     def test_bracket_markup_colorized(self) -> None:
         logger, messages, sink_id = _capture(colorize=True)
         try:
-            logger.info("[red]Error[/red]")
-            logger.info("[bold]Important[/bold]")
+            logger.opt(colors=True).info("[red]Error[/red]")
+            logger.opt(colors=True).info("[bold]Important[/bold]")
         finally:
             logger.remove(sink_id)
         assert "\x1b[31mError\x1b[0m" in messages[0]
@@ -215,8 +215,8 @@ class TestValidMarkupStillWorks:
     def test_bracket_markup_stripped_for_plain_sink(self, tmp_path: Path) -> None:
         logger, tmp, sink_id = _capture_file(tmp_path)
         try:
-            logger.info("[red]Error[/red]")
-            logger.info("[bold]Important[/bold]")
+            logger.opt(colors=True).info("[red]Error[/red]")
+            logger.opt(colors=True).info("[bold]Important[/bold]")
             logger.complete()
             content = tmp.read_text(encoding="utf-8")
         finally:

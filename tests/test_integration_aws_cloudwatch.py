@@ -118,3 +118,36 @@ class TestCloudWatchSinkClose:
                 sink.close()
                 sink._stop_event.set.assert_called_once()
                 sink._flush_thread.join.assert_called_once()
+
+
+def test_cloudwatch_sorts_events_closes_client_and_reports_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from logly.integrations.aws_cloudwatch import CloudWatchSink
+
+    mock_boto3 = MagicMock()
+    mock_client = MagicMock()
+    mock_client.exceptions.ResourceAlreadyExistsException = RuntimeError
+    mock_boto3.client.return_value = mock_client
+
+    with (
+        patch("importlib.util.find_spec", return_value=MagicMock()),
+        patch.dict(sys.modules, {"boto3": mock_boto3}),
+    ):
+        sink = CloudWatchSink(log_group="g", log_stream="s")
+        sink._buffer = [
+            {"timestamp": 300, "message": "third"},
+            {"timestamp": 100, "message": "first"},
+            {"timestamp": 200, "message": "second"},
+        ]
+        sink.flush()
+        sent = mock_client.put_log_events.call_args.kwargs["logEvents"]
+        assert [e["timestamp"] for e in sent] == [100, 200, 300]
+
+        mock_client.put_log_events.side_effect = RuntimeError("throttled")
+        sink._buffer = [{"timestamp": 400, "message": "fourth"}]
+        sink.flush()
+        assert "CloudWatchSink" in capsys.readouterr().err
+
+        sink.close()
+        mock_client.close.assert_called_once()

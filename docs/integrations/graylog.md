@@ -57,3 +57,7 @@ logger.info("Application started")
 logger.warning("Disk usage above 80%")
 logger.error("Database connection failed")
 ```
+
+## Behavior on Failure
+
+Unsupported protocol/version raises `ValueError`. UDP GELF payloads exceeding 128 chunks raise internally and are reported to stderr; TCP sends are uncompressed and null-terminated. Socket errors are reported to stderr and close the socket so the next call reconnects.

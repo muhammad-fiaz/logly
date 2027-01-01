@@ -315,7 +315,7 @@ fn resolve_bg_color(spec: &str) -> Option<String> {
         }
         return Some(fg_to_bg(inner).map_or_else(
             || {
-                resolve_color_code(inner)
+                resolve_color_code_single(inner)
                     .strip_prefix("38;")
                     .map_or_else(String::new, |code| format!("48;{code}"))
             },
@@ -340,7 +340,7 @@ fn resolve_bg_color(spec: &str) -> Option<String> {
         }
         return Some(fg_to_bg(inner).map_or_else(
             || {
-                resolve_color_code(inner)
+                resolve_color_code_single(inner)
                     .strip_prefix("38;")
                     .map_or_else(String::new, |code| format!("48;{code}"))
             },
@@ -413,7 +413,7 @@ fn resolve_fg_color(spec: &str) -> Option<String> {
         {
             return Some(format!("38;2;{r};{g};{b}"));
         }
-        return resolve_color_code(inner).into();
+        return Some(resolve_color_code_single(inner));
     }
 
     // 256-color: color(208) or fg(208)
@@ -899,6 +899,223 @@ fn needs_markup_scan(text: &str) -> bool {
         .any(|byte| matches!(byte, b'<' | b'[' | b'\\' | b'&'))
 }
 
+/// Maximum tag length considered for angle-bracket markup when preserving
+/// unknown tags.
+const MAX_ANGLE_TAG_LEN: usize = 256;
+
+/// Peeks at a potential `<...>` expression without consuming the caller.
+///
+/// `chars` must be positioned immediately after the opening `<`. Returns
+/// `(is_closing, tag)` when a closing `>` is found within bounds and without
+/// encountering another `<` or newline.
+fn peek_angle_tag(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> Option<(bool, String)> {
+    let mut look = chars.clone();
+    let mut is_closing = false;
+    if look.peek() == Some(&'/') {
+        is_closing = true;
+        look.next();
+    }
+    let mut tag = String::new();
+    for c in look {
+        if c == '>' {
+            return Some((is_closing, tag));
+        }
+        if c == '<' || c == '\n' || c == '\r' || tag.len() >= MAX_ANGLE_TAG_LEN {
+            return None;
+        }
+        tag.push(c);
+    }
+    None
+}
+
+/// Consumes an angle-bracketed `tag>` (and leading `/` for closing tags).
+fn consume_angle_tag(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, is_closing: bool) {
+    if is_closing {
+        chars.next();
+    }
+    for c in chars.by_ref() {
+        if c == '>' {
+            break;
+        }
+    }
+}
+
+/// Resolves an opening angle-bracket tag name to an ANSI SGR code, or `None`
+/// if the tag is not recognized.
+fn resolve_angle_tag(tag: &str, level_style: Option<&str>) -> Option<String> {
+    if tag.is_empty() || tag.trim() != tag {
+        return None;
+    }
+    if matches!(tag, "level" | "lvl") {
+        let style = level_style?;
+        if style.is_empty() {
+            return Some(String::new());
+        }
+        let inner = style
+            .strip_prefix('<')
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(style);
+        return resolve_angle_tag(inner, None);
+    }
+    let code = if tag.contains(',') {
+        resolve_comma_tag(tag)
+    } else {
+        let is_uppercase = tag.chars().all(|c| c.is_uppercase() || !c.is_alphabetic());
+        if is_uppercase && tag.len() > 1 {
+            Some(resolve_color_code(tag))
+        } else {
+            let lower = tag.to_lowercase();
+            Some(resolve_color_code(&lower))
+        }
+    };
+    code.filter(|c| !c.is_empty())
+}
+
+/// Returns whether a closing angle-bracket tag is recognized.
+fn is_known_angle_close(tag: &str, level_style: Option<&str>) -> bool {
+    if tag.is_empty() {
+        return true;
+    }
+    if tag.trim() != tag {
+        return false;
+    }
+    if matches!(tag, "level" | "lvl") {
+        return level_style.is_some();
+    }
+    let lower = tag.to_lowercase();
+    !resolve_color_code(&lower).is_empty()
+}
+
+/// Handles a `\` escape while preserving unknown tags literally.
+///
+/// Only recognized markup constructs (`\<red>`, `\[red]`) are unescaped;
+/// paths and unknown sequences such as `C:\Users\<name>` stay verbatim.
+fn handle_escape_preserving_unknown(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    result: &mut String,
+    backslash: char,
+    level_style: Option<&str>,
+) {
+    if chars.peek() == Some(&'[')
+        && let Some(literal) = peek_escaped_bracket_valid(chars)
+    {
+        let is_closing = literal.starts_with("[/");
+        chars.next();
+        consume_bracket_tag(chars, is_closing);
+        result.push_str(&literal);
+    } else if chars.peek() == Some(&'<') {
+        let mut look = chars.clone();
+        look.next(); // skip '<'
+        if let Some((is_closing, tag)) = peek_angle_tag(&look) {
+            let recognized = if is_closing {
+                is_known_angle_close(&tag, level_style)
+            } else {
+                resolve_angle_tag(&tag, level_style).is_some()
+            };
+            if recognized {
+                chars.next();
+                result.push('<');
+                return;
+            }
+        }
+        result.push(backslash);
+    } else {
+        result.push(backslash);
+    }
+}
+
+/// Handles one `<...>` expression while leaving unknown tags literal.
+fn handle_angle_preserving_unknown(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    result: &mut String,
+    colorize: bool,
+    level_style: Option<&str>,
+) {
+    let Some((is_closing, tag)) = peek_angle_tag(chars) else {
+        result.push('<');
+        return;
+    };
+    if is_closing {
+        if is_known_angle_close(&tag, level_style) {
+            consume_angle_tag(chars, true);
+            if colorize {
+                let empty_level = matches!(tag.as_str(), "level" | "lvl")
+                    && level_style.is_some_and(str::is_empty);
+                if !empty_level {
+                    result.push_str("\x1b[0m");
+                }
+            }
+        } else {
+            result.push('<');
+        }
+    } else if let Some(code) = resolve_angle_tag(&tag, level_style) {
+        consume_angle_tag(chars, false);
+        if colorize && !code.is_empty() {
+            use std::fmt::Write;
+            let _ = write!(result, "\x1b[{code}m");
+        }
+    } else {
+        result.push('<');
+    }
+}
+
+/// Renders recognized angle- and bracket-style markup while preserving every
+/// unknown construct literally.
+///
+/// Unlike [`parse_rich_markup`] and [`strip_rich_tags`], unrecognized tags
+/// such as `<module>`, `List<int>`, `<div>`, or `a < b > c` are never removed.
+#[must_use]
+pub fn parse_rich_markup_preserving_unknown(text: &str, colorize: bool) -> String {
+    parse_markup_with_level(None, text, colorize)
+}
+
+/// Renders recognized markup (including `<level>` / `<lvl>`) while preserving
+/// every unknown construct literally.
+///
+/// When `colorize` is `true`, recognized tags become ANSI SGR sequences.
+/// When `colorize` is `false`, recognized tags are removed and no ANSI codes
+/// are emitted. In both modes, unknown `<...>` and `[...]` sequences remain
+/// untouched.
+#[must_use]
+pub fn parse_log_markup_preserving_unknown(level: &LogLevel, text: &str, colorize: bool) -> String {
+    let level_style = level
+        .color()
+        .unwrap_or_else(|| default_level_style(level.name()));
+    parse_markup_with_level(Some(level_style), text, colorize)
+}
+
+fn parse_markup_with_level(level_style: Option<&str>, text: &str, colorize: bool) -> String {
+    if !needs_markup_scan(text) {
+        return text.to_owned();
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if chars.peek().is_none() {
+                result.push(ch);
+            } else {
+                handle_escape_preserving_unknown(&mut chars, &mut result, ch, level_style);
+            }
+        } else if ch == '<' {
+            handle_angle_preserving_unknown(&mut chars, &mut result, colorize, level_style);
+        } else if ch == '[' {
+            if colorize {
+                handle_bracket_parse(&mut chars, &mut result);
+            } else {
+                handle_bracket_strip(&mut chars, &mut result);
+            }
+        } else if ch == '&' {
+            handle_entity(&mut chars, &mut result);
+        } else {
+            result.push(ch);
+        }
+    }
+
+    result
+}
+
 /// Renders markup in a log line with level-aware tags resolved.
 ///
 /// The `<level>` and `<lvl>` tags use the configured color of `level`.
@@ -1050,17 +1267,6 @@ pub fn strip_rich_tags(text: &str) -> String {
     result
 }
 
-/// Detects whether a file descriptor is a terminal (TTY).
-///
-/// Returns `None` if detection is not possible (e.g., on Windows without
-/// the right API, or when the file descriptor is invalid).
-#[must_use]
-pub fn is_terminal(_fd: i32) -> bool {
-    // On Unix, we would check isatty(). For portability, we use a simple heuristic.
-    // In practice, the Python side should pass the colorize flag explicitly.
-    false
-}
-
 fn parse_rgb(value: &str) -> Option<(u8, u8, u8)> {
     if let Some(hex) = value.strip_prefix('#') {
         return parse_hex(hex);
@@ -1070,7 +1276,7 @@ fn parse_rgb(value: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn parse_hex(hex: &str) -> Option<(u8, u8, u8)> {
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.is_ascii() {
         return None;
     }
     let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -1863,5 +2069,21 @@ mod tests {
         assert_eq!(parse_rich_markup(plain, true), plain);
         assert_eq!(parse_rich_markup(plain, false), plain);
         assert_eq!(strip_rich_tags(plain), plain);
+    }
+
+    #[test]
+    fn multibyte_hex_does_not_panic() {
+        assert_eq!(parse_hex("aééb"), None);
+        assert_eq!(resolve_color_code("#aééb"), "");
+        assert_eq!(colorize("hi", "#aééb", true), "hi");
+        assert_eq!(parse_rich_markup("<#aééb>hi</>", true), "hi\x1b[0m");
+    }
+
+    #[test]
+    fn deeply_nested_prefix_tags_do_not_overflow_stack() {
+        for prefix in ["bg ", "fg ", "on "] {
+            let input = format!("<{}red>", prefix.repeat(10_000));
+            let _ = parse_rich_markup(&input, true);
+        }
     }
 }

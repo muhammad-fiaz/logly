@@ -84,3 +84,7 @@ logger.add(handler, level="INFO")
 logger.info("User signed up", user_id="u-456")
 logger.exception("Payment failed")
 ```
+
+## Behavior on Failure
+
+Missing `pymongo` raises `ImportError` naming `logly[mongodb]`. Insert and close errors are reported to stderr with only the exception type (no URI password). `logger.remove()` closes the client.

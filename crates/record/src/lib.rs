@@ -85,6 +85,12 @@ pub struct LogRecord {
     /// Populated by the logging engine; `None` for records built manually
     /// without engine context.
     pub elapsed_secs: Option<f64>,
+    /// Whether markup inside `message` should be interpreted by formatters.
+    ///
+    /// Defaults to `false` so message text, format arguments, and external
+    /// payloads remain literal unless explicitly opted in (e.g.
+    /// `opt(colors=True)`).
+    pub colors: bool,
 }
 
 impl LogRecord {
@@ -141,6 +147,7 @@ impl LogRecordBuilder {
                 extra: BTreeMap::new(),
                 exception: None,
                 elapsed_secs: None,
+                colors: false,
             },
         }
     }
@@ -179,6 +186,13 @@ impl LogRecordBuilder {
     #[must_use]
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.record.extra.insert(key.into(), value.into());
+        self
+    }
+
+    /// Sets whether markup in the record message should be interpreted.
+    #[must_use]
+    pub const fn colors(mut self, colors: bool) -> Self {
+        self.record.colors = colors;
         self
     }
 

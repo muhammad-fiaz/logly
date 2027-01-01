@@ -97,25 +97,54 @@ class KafkaHandler:
             }
         )
         self.topic = topic
+        self._timeout = timeout
+        self._logly_close_on_remove = True
+
+    @staticmethod
+    def _on_delivery(err: object, _msg: object) -> None:
+        if err is not None:
+            from logly.integrations._utils import report_error  # noqa: PLC0415
+
+            report_error(
+                "KafkaHandler",
+                err if isinstance(err, BaseException) else RuntimeError(str(err)),
+            )
 
     def write(self, message: str) -> None:
         """Produce one log message to Kafka."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         payload = json.dumps(
             {
                 "message": strip_ansi(message.rstrip("\n")),
                 "timestamp": time.time(),
-            }
+            },
+            default=json_default,
         ).encode("utf-8")
 
-        self._producer.produce(self.topic, value=payload)  # pragma: no cover
-        self._producer.poll(0)  # pragma: no cover
+        try:
+            with suppress_logly_recursion():
+                self._producer.produce(  # pragma: no cover
+                    self.topic, value=payload, on_delivery=self._on_delivery
+                )
+                self._producer.poll(0)  # pragma: no cover
+        except Exception as exc:
+            report_error("KafkaHandler", exc)
 
     def flush(self) -> None:
         """Flush pending messages to Kafka."""
-        self._producer.flush(timeout=5.0)  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._producer.flush(timeout=getattr(self, "_timeout", 5.0))  # pragma: no cover
+        except Exception as exc:
+            report_error("KafkaHandler", exc)
 
     def close(self) -> None:
         """Flush and close the Kafka producer."""
-        self._producer.flush(timeout=5.0)  # pragma: no cover
+        self.flush()

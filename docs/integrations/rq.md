@@ -80,3 +80,7 @@ setup_rq_logging(level="INFO")
 
 logger.add("worker.log", level="DEBUG", rotation="10 MB")
 ```
+
+## Behavior on Failure
+
+Errors while emitting a record are written to stderr via `report_error` without disrupting RQ worker execution.

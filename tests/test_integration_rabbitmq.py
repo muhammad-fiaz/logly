@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -134,3 +135,31 @@ class TestRabbitMQHandlerFlushClose:
 
         handler.close()  # should not raise
         assert handler._channel is None
+
+
+def test_rabbitmq_closes_connection_on_publish_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_chan = MagicMock()
+    fake_chan.is_open = True
+    fake_chan.basic_publish.side_effect = RuntimeError("publish failed RMQ_SECRET")
+    fake_conn = MagicMock()
+    fake_conn.is_open = True
+    fake_pika = types.SimpleNamespace(BasicProperties=MagicMock())
+
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.dict(sys.modules, {"pika": fake_pika}),
+    ):
+        from logly.integrations.rabbitmq import RabbitMQHandler
+
+        handler = RabbitMQHandler("amqp://u:RMQ_SECRET@127.0.0.1:5672/")
+        handler._connection = fake_conn
+        handler._channel = fake_chan
+        handler.write("boom")
+
+    fake_chan.close.assert_called_once()
+    fake_conn.close.assert_called_once()
+    err = capsys.readouterr().err
+    assert "RabbitMQHandler" in err
+    assert "RMQ_SECRET" not in err

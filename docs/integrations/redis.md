@@ -95,3 +95,7 @@ logger.add(stream_handler, level="ERROR")
 logger.warning("Disk usage critical")
 logger.error("Connection pool exhausted")
 ```
+
+## Behavior on Failure
+
+Missing `redis` raises `ImportError` naming `logly[redis]`. `max_stream_len <= 0` raises `ValueError`. Write and close errors are reported to stderr (exception type only, no URL credentials). `logger.remove()` closes the client.

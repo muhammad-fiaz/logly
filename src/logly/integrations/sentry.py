@@ -21,6 +21,7 @@ Install with::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -120,41 +121,76 @@ class SentrySink:
             init_kwargs["release"] = release
 
         sentry_sdk.init(**init_kwargs)  # pragma: no cover
+        self._logly_close_on_remove = True
 
-    def write(self, message: str) -> None:
-        """Capture one log message as a Sentry event."""
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
         try:
             import sentry_sdk  # noqa: PLC0415  # pragma: no cover
         except ImportError:
             return
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            detect_canonical_level,
+            level_from_record,
+            priority_from_record,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        detected_level: _SentryLevel = "info"
-        upper = msg.upper()
-        for logly_name, sentry_name in _SENTRY_LEVEL_MAP.items():
-            if logly_name in upper:
-                detected_level = sentry_name
-                break
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            detected_level: _SentryLevel = _SENTRY_LEVEL_MAP.get(
+                level_name
+            ) or _SENTRY_LEVEL_MAP.get(
+                canonical_from_priority(priority_from_record(record, level_name)),
+                "info",
+            )
+        else:
+            detected_level = _SENTRY_LEVEL_MAP.get(detect_canonical_level(msg), "info")
 
         level_order: dict[str, int] = {"debug": 0, "info": 1, "warning": 2, "error": 3, "fatal": 4}
         threshold = level_order.get(_SENTRY_LEVEL_MAP.get(self._level, "warning"), 2)
         if level_order.get(detected_level, 1) < threshold:
             return
 
-        with sentry_sdk.new_scope() as scope:
-            scope.set_level(detected_level)
-            sentry_sdk.capture_message(msg, level=detected_level)  # pragma: no cover
+        try:
+            with suppress_logly_recursion(), sentry_sdk.new_scope() as scope:
+                scope.set_level(detected_level)
+                if record is not None:
+                    extra = record.get("extra")
+                    if isinstance(extra, Mapping) and hasattr(scope, "set_extra"):
+                        for k, v in extra.items():
+                            scope.set_extra(str(k), v)
+                    exc_text = record.get("exception")
+                    if exc_text and hasattr(scope, "set_extra"):
+                        scope.set_extra("exception", str(exc_text))
+                sentry_sdk.capture_message(msg, level=detected_level)  # pragma: no cover
+        except Exception as exc:
+            report_error("SentrySink", exc)
+
+    def write(self, message: str) -> None:
+        """Capture one log message as a Sentry event."""
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Capture one Logly record as a Sentry event using its real level."""
+        self._emit(message, record=record)
 
     def flush(self) -> None:
         """Flush Sentry transport."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         try:
             import sentry_sdk  # pragma: no cover
 
             sentry_sdk.flush()  # pragma: no cover
         except ImportError:
             pass
+        except Exception as exc:
+            report_error("SentrySink", exc)
 
     def close(self) -> None:
         """Close Sentry client."""

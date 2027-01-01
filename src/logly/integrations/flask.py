@@ -119,32 +119,46 @@ def init_app(app: Any, **kwargs: Any) -> None:
     from flask import g as _g  # pragma: no cover
     from flask import request as _request  # pragma: no cover
 
+    extensions = getattr(app, "extensions", None)
+    if isinstance(extensions, dict):
+        if extensions.get("logly"):
+            return
+        extensions["logly"] = True
+
     @app.before_request
     def _logly_before_request() -> None:
         _g.logly_request_id = str(uuid.uuid4())
         _g.logly_start = time.perf_counter()
-        logger.contextualize(
+        ctx = logger.contextualize(
             request_id=_g.logly_request_id,
             method=_request.method,
             path=_request.path,
         )
+        ctx.__enter__()
+        _g._logly_ctx = ctx
 
     @app.after_request
     def _logly_after_request(response: Any) -> Any:
-        elapsed_ms = (time.perf_counter() - _g.logly_start) * 1000
-        logger.info(
-            "{} {} {} {:.1f}ms",
-            _request.method,
-            _request.path,
-            response.status_code,
-            elapsed_ms,
-        )
+        start = getattr(_g, "logly_start", None)
+        if start is not None:
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            logger.info(
+                "{} {} {} {:.1f}ms",
+                _request.method,
+                _request.path,
+                response.status_code,
+                elapsed_ms,
+            )
         return response
 
     @app.teardown_request
     def _logly_teardown_request(exc: BaseException | None) -> None:
         if exc is not None:
             logger.exception("request failed: {}", exc)
+        ctx = getattr(_g, "_logly_ctx", None)
+        if ctx is not None:
+            _g._logly_ctx = None
+            ctx.__exit__(None, None, None)
 
     # Route Flask logs through Logly
     app.logger.handlers = [LoglyHandler()]

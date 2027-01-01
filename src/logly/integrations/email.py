@@ -90,39 +90,50 @@ class EmailHandler:
         if not self.from_addr or not self.to_addrs:
             return
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
+        safe_prefix = self.subject_prefix.replace("\r", " ").replace("\n", " ").strip()
         msg = MIMEMultipart()
-        msg["From"] = self.from_addr
-        msg["To"] = ", ".join(self.to_addrs)
-        msg["Subject"] = f"{self.subject_prefix} Log Message"
+        msg["From"] = self.from_addr.replace("\r", "").replace("\n", "")
+        msg["To"] = ", ".join(addr.replace("\r", "").replace("\n", "") for addr in self.to_addrs)
+        msg["Subject"] = f"{safe_prefix} Log Message"
         msg.attach(MIMEText(strip_ansi(message.rstrip("\n")), "plain"))
 
         try:
-            server: smtplib.SMTP | smtplib.SMTP_SSL
-            if self.use_ssl:
-                server = smtplib.SMTP_SSL(  # pragma: no cover
-                    self.smtp_host,
-                    self.smtp_port,
-                    timeout=self.timeout,
-                )
-            else:
-                server = smtplib.SMTP(  # pragma: no cover
-                    self.smtp_host,
-                    self.smtp_port,
-                    timeout=self.timeout,
-                )
+            with suppress_logly_recursion():
+                server: smtplib.SMTP | smtplib.SMTP_SSL
+                if self.use_ssl:
+                    server = smtplib.SMTP_SSL(  # pragma: no cover
+                        self.smtp_host,
+                        self.smtp_port,
+                        timeout=self.timeout,
+                    )
+                else:
+                    server = smtplib.SMTP(  # pragma: no cover
+                        self.smtp_host,
+                        self.smtp_port,
+                        timeout=self.timeout,
+                    )
 
-            try:
-                if self.use_tls and not self.use_ssl:
-                    server.starttls()  # pragma: no cover
-                if self.username and self.password:
-                    server.login(self.username, self.password)  # pragma: no cover
-                server.sendmail(self.from_addr, self.to_addrs, msg.as_string())  # pragma: no cover
-            finally:
-                server.quit()
-        except Exception:
-            pass
+                try:
+                    if self.use_tls and not self.use_ssl:
+                        server.starttls()  # pragma: no cover
+                    if self.username and self.password:
+                        server.login(self.username, self.password)  # pragma: no cover
+                    server.sendmail(
+                        self.from_addr, self.to_addrs, msg.as_string()
+                    )  # pragma: no cover
+                finally:
+                    server.quit()
+        except Exception as exc:
+            err_msg = str(exc)
+            if self.password:
+                err_msg = err_msg.replace(self.password, "***")
+            report_error("EmailHandler", RuntimeError(err_msg))
 
     def flush(self) -> None:
         """No-op for Email handler."""

@@ -332,6 +332,8 @@ class SinkConfig:
     retention: RetentionPolicy | dict[str, Any] | None = None
     compression: CompressionPolicy | dict[str, Any] | None = None
     enqueue: bool = False
+    enqueue_capacity: int = 1000
+    enqueue_policy: Literal["drop_newest", "drop_oldest", "block"] = "drop_newest"
     colorize: bool | None = None
     serialize: bool = False
     pretty_json: PrettyJsonConfig | dict[str, Any] | None = None
@@ -346,6 +348,12 @@ class SinkConfig:
         object.__setattr__(self, "pretty_json", _coerce_pretty_json(self.pretty_json))
         if self.mode not in ("append", "overwrite"):
             raise ValidationError(f"mode must be 'append' or 'overwrite', got {self.mode!r}")
+        if self.enqueue_capacity < 1:
+            raise ValidationError(f"enqueue_capacity must be >= 1, got {self.enqueue_capacity!r}")
+        if self.enqueue_policy not in ("drop_newest", "drop_oldest", "block"):
+            raise ValidationError(
+                f"enqueue_policy must be 'drop_newest', 'drop_oldest', or 'block', got {self.enqueue_policy!r}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         """Return a plain-dict representation of this model."""

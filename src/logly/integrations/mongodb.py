@@ -83,26 +83,44 @@ class MongoHandler:
 
         from pymongo import MongoClient  # noqa: PLC0415  # pragma: no cover
 
+        timeout_ms = int(timeout * 1000)
+        self._uri = uri
         self._client: Any = MongoClient(
             uri,
-            serverSelectionTimeoutMS=int(timeout * 1000),
+            serverSelectionTimeoutMS=timeout_ms,
+            connectTimeoutMS=timeout_ms,
+            socketTimeoutMS=timeout_ms,
         )
         self._collection: Any = self._client[database][collection]
+        self._logly_close_on_remove = True
 
     def write(self, message: str) -> None:
         """Insert one log entry into MongoDB."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
-
-        self._collection.insert_one(  # pragma: no cover
-            {
-                "message": strip_ansi(message.rstrip("\n")),
-                "timestamp": time.time(),
-            }
+        from logly.integrations._utils import (  # noqa: PLC0415
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
         )
+
+        try:
+            with suppress_logly_recursion():
+                self._collection.insert_one(  # pragma: no cover
+                    {
+                        "message": strip_ansi(message.rstrip("\n")),
+                        "timestamp": time.time(),
+                    }
+                )
+        except Exception as exc:
+            report_error("MongoHandler", RuntimeError(type(exc).__name__))
 
     def flush(self) -> None:
         """No-op for MongoDB handler."""
 
     def close(self) -> None:
         """Close the MongoDB client."""
-        self._client.close()  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._client.close()  # pragma: no cover
+        except Exception as exc:
+            report_error("MongoHandler", RuntimeError(type(exc).__name__))

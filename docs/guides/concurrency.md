@@ -168,9 +168,12 @@ if __name__ == "__main__":
     mp.Process(target=worker).start()
 ```
 
-::: warning
-Background (`enqueue=True`) workers are threads and do not survive `fork`:
-drain them with `logger.complete()` before forking, and re-add enqueue sinks
-in the child if needed. The `context` argument of `add()` is reserved and
-must be `None`.
+::: tip
+On POSIX platforms supporting `os.register_at_fork`, Logly automatically
+flushes pending `enqueue=True` queues before `fork()` and rebuilds worker
+threads, locks, and sinks in the child process so records are not duplicated
+or lost. On platforms without `fork`, or when using third-party sinks holding
+non-fork-safe resources, prefer `multiprocessing` with `"spawn"` or create a
+dedicated `Logger()` in the child. The `context` argument of `add()` is
+reserved and must be `None`.
 :::

@@ -85,3 +85,14 @@ def get_item(item_id):
 if __name__ == "__main__":
     app.run(debug=True)
 ```
+
+## Parameters (`init_app`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `app` | `Any` | required |
+| `**kwargs` | `Any` | `{}` |
+
+## Behavior on Failure
+
+Calling `init_app()` without Flask installed raises `ImportError` naming `logly[flask]`. Repeated `init_app()` calls on the same app are ignored to prevent duplicate hooks and sinks. Request exceptions are logged during teardown.

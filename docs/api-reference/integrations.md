@@ -813,11 +813,10 @@ logger.add(
 ### APSchedulerHandler
 
 ```python
+import logging
 from logly.integrations.apscheduler import APSchedulerHandler
 
-scheduler = APScheduler()
-scheduler.add_job(my_job, "interval", seconds=60)
-scheduler.add_listener(APSchedulerHandler(), EVENT_JOB_EXECUTED)
+logging.getLogger("apscheduler").addHandler(APSchedulerHandler())
 ```
 
 ### setup_apscheduler_logging

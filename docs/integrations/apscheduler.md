@@ -87,3 +87,7 @@ def cleanup():
 
 scheduler.start()
 ```
+
+## Behavior on Failure
+
+Errors while emitting a record are written to stderr via `report_error` without crashing the scheduler job.

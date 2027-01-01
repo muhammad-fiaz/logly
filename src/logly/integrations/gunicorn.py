@@ -83,14 +83,15 @@ def setup_gunicorn_logging(
         format: Log format string.
         **kwargs: Additional arguments passed to ``logger.add()``.
     """
-    _ = format
+    from logly.integrations._utils import ensure_stderr_sink  # noqa: PLC0415
+
     for name in ("gunicorn", "gunicorn.error", "gunicorn.access"):
         log = logging.getLogger(name)
         log.handlers = [_GunicornHandler()]
         log.setLevel(getattr(logging, level.upper(), logging.INFO))
         log.propagate = False
 
-    logger.add("stderr", level=level, **kwargs)
+    ensure_stderr_sink("gunicorn", logger, level=level, format=format, **kwargs)
 
 
 class LoglyWorker:

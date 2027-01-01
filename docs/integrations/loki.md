@@ -56,3 +56,7 @@ logger.add(
 logger.info("User signed in", user_id=123)
 logger.error("Payment failed", order_id="abc-123")
 ```
+
+## Behavior on Failure
+
+Direct `LokiSink.write()` calls let network errors propagate so callers can handle retries explicitly. When attached via `logger.add()`, `PyObjectSink` catches sink errors and writes them to stderr so the application does not crash.

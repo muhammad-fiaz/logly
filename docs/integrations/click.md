@@ -92,3 +92,7 @@ def hello(name):
 if __name__ == "__main__":
     hello()
 ```
+
+## Behavior on Failure
+
+Errors while forwarding output to Logly are reported to stderr without aborting the CLI command.

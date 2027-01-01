@@ -92,3 +92,14 @@ class TestSourceTokens:
         logger.remove(sink_id)
         assert records[0]["message"]
         assert "logger.py" not in str(records[0]["message"])
+
+
+def test_opt_record_does_not_override_explicit_record_kwarg() -> None:
+    from logly import Logger
+
+    lg = Logger()
+    messages: list[str] = []
+    lg.add(messages.append, level="DEBUG", format="{message}")
+    lg.opt(record=True).log("INFO", "val={record}", record="caller-value")
+    lg.remove()
+    assert messages == ["val=caller-value\n"]

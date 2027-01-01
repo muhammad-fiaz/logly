@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 import time
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -131,3 +133,42 @@ class TestPostgresHandlerClose:
                 handler = PostgresHandler(create_table=False)
                 handler.close()
                 mock_conn.close.assert_called_once()
+
+
+def test_postgresql_identifier_length_and_rollback_on_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    connect_calls: list[dict[str, Any]] = []
+    fake_conn = MagicMock()
+    fake_cursor = MagicMock()
+    fake_cursor.__enter__.return_value = fake_cursor
+    fake_cursor.__exit__.return_value = False
+    fake_conn.cursor.return_value = fake_cursor
+
+    def _connect(_dsn: str, **kw: Any) -> MagicMock:
+        connect_calls.append(kw)
+        return fake_conn
+
+    fake_pg = types.SimpleNamespace(connect=_connect)
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.dict(sys.modules, {"psycopg2": fake_pg}),
+    ):
+        from logly.integrations.postgresql import PostgresHandler
+
+        with pytest.raises(ValueError, match="table name"):
+            PostgresHandler("postgresql://u:PG_SECRET@127.0.0.1/db", table="a" * 64)
+
+        handler = PostgresHandler(
+            "postgresql://u:PG_SECRET@127.0.0.1/db",
+            table="app_logs",
+            create_table=False,
+        )
+        fake_cursor.execute.side_effect = RuntimeError("insert failed PG_SECRET")
+        handler.write("boom")
+
+    assert connect_calls[0]["connect_timeout"] == 5
+    fake_conn.rollback.assert_called_once()
+    err = capsys.readouterr().err
+    assert "PostgresHandler" in err
+    assert "PG_SECRET" not in err

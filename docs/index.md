@@ -117,5 +117,5 @@ uv run maturin develop
 | **Zero unsafe Rust** | ✅ | N/A |
 
 ::: info Active Development
-Logly is currently under active development and stabilizing. Due to this, performance benchmarks are not yet available. If you encounter any issues, please feel free to [report them](https://github.com/muhammad-fiaz/logly/issues/new).
+See the [Comparison & Benchmarks](/comparison#benchmarks) page for measured latency, spread, and throughput results alongside `stdlib`, `loguru`, `structlog`, and `picologging`, plus instructions to reproduce them.
 :::

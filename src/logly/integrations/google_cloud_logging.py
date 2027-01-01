@@ -8,10 +8,10 @@ Requires ``google-cloud-logging``.
 Install with::
 
     # Option 1: uv (recommended)
-    uv add logly[google-cloud-logging]
+    uv add logly[gcloud]
 
     # Option 2: pip
-    pip install "logly[google-cloud-logging]"
+    pip install "logly[gcloud]"
 
     # Option 3: uv without extras
     uv add google-cloud-logging
@@ -23,18 +23,19 @@ Install with::
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Mapping
 from typing import Any
 
-if importlib.util.find_spec("google.cloud.logging") is None:  # pragma: no cover
-    _has_google_cloud_logging: bool = False  # pragma: no cover
-else:
-    _has_google_cloud_logging = True
+try:  # pragma: no cover
+    _has_google_cloud_logging: bool = importlib.util.find_spec("google.cloud.logging") is not None
+except (ModuleNotFoundError, ValueError):  # pragma: no cover
+    _has_google_cloud_logging = False
 
 _IMPORT_MSG = (  # pragma: no cover
     "google-cloud-logging is required for Logly Google Cloud Logging integration.\n"
     "Install with one of:\n"
-    "  uv add logly[google-cloud-logging]       # recommended\n"
-    "  pip install logly[google-cloud-logging]\n"
+    "  uv add logly[gcloud]       # recommended\n"
+    "  pip install logly[gcloud]\n"
     "  uv add google-cloud-logging\n"
     "  pip install google-cloud-logging"
 )  # pragma: no cover
@@ -104,6 +105,52 @@ class GoogleCloudLoggingSink:
         self._log_name = log_name
         self._resource = resource
         self._gcl_logger = self._client.logger(log_name)
+        self._logly_close_on_remove = True
+
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
+
+        msg = strip_ansi(message.rstrip("\n"))
+        struct_data: dict[str, Any] = {"message": msg}
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            extra = record.get("extra")
+            if isinstance(extra, Mapping):
+                for k, v in extra.items():
+                    if k != "message":
+                        struct_data[str(k)] = v
+            exc_text = record.get("exception")
+            if exc_text:
+                struct_data["exception"] = str(exc_text)
+            if level_name in ("NOTICE", "SUCCESS", "AUDIT"):
+                severity = "INFO"
+            elif level_name == "TRACE":
+                severity = "DEBUG"
+            elif level_name in ("DEBUG", "INFO", "WARNING", "ERROR", "FAIL", "CRITICAL", "FATAL"):
+                severity = level_name
+            else:
+                bucket = canonical_from_priority(priority_from_record(record, level_name))
+                severity = "DEBUG" if bucket == "TRACE" else bucket
+        else:
+            severity = self._detect_severity(msg)
+
+        call_kwargs: dict[str, Any] = {"severity": severity}
+        resource = getattr(self, "_resource", None)
+        if resource is not None:
+            call_kwargs["resource"] = resource
+
+        try:
+            with suppress_logly_recursion():
+                self._gcl_logger.log_struct(struct_data, **call_kwargs)  # pragma: no cover
+        except Exception as exc:
+            report_error("GoogleCloudLoggingSink", exc)
 
     def write(self, message: str) -> None:
         """Send one log entry to Google Cloud Logging.
@@ -111,19 +158,11 @@ class GoogleCloudLoggingSink:
         Args:
             message: The formatted log message to send.
         """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        self._emit(message, record=None)
 
-        msg = strip_ansi(message.rstrip("\n"))
-        severity = self._detect_severity(msg)
-
-        struct_data: dict[str, Any] = {
-            "message": msg,
-        }
-
-        self._gcl_logger.log_struct(  # pragma: no cover
-            struct_data,
-            severity=severity,
-        )
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Google Cloud Logging using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_severity(message: str) -> str:
@@ -149,7 +188,9 @@ class GoogleCloudLoggingSink:
 
     def close(self) -> None:
         """Close the underlying client."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         try:
             self._client.close()  # pragma: no cover
-        except Exception:
-            pass
+        except Exception as exc:
+            report_error("GoogleCloudLoggingSink", exc)

@@ -21,6 +21,7 @@ Install with::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 _IMPORT_MSG = (  # pragma: no cover
@@ -105,32 +106,49 @@ class PrometheusLogSink:
             "AUDIT": 35,
         }
 
-    def write(self, message: str) -> None:
-        """Process one log entry for Prometheus metrics."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        upper = msg.upper()
-        for name in (
-            "FATAL",
-            "CRITICAL",
-            "ERROR",
-            "FAIL",
-            "WARNING",
-            "SUCCESS",
-            "NOTICE",
-            "DEBUG",
-            "TRACE",
-            "AUDIT",
-            "INFO",
-        ):
-            if name in upper:
-                level = name
-                break
+        if record is not None:
+            level = level_from_record(record, msg)
+            numeric = priority_from_record(record, level)
+        else:
+            upper = msg.upper()
+            level = "INFO"
+            for name in (
+                "FATAL",
+                "CRITICAL",
+                "ERROR",
+                "FAIL",
+                "WARNING",
+                "SUCCESS",
+                "NOTICE",
+                "DEBUG",
+                "TRACE",
+                "AUDIT",
+                "INFO",
+            ):
+                if name in upper:
+                    level = name
+                    break
+            numeric = self._level_numeric.get(level, 0)
 
         self._log_total.labels(level=level).inc()
         self._log_size.observe(float(len(msg)))
-        self._log_level.set(self._level_numeric.get(level, 0))
+        self._log_level.set(numeric)
+
+    def write(self, message: str) -> None:
+        """Process one log entry for Prometheus metrics."""
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Process one Logly record using its real level and priority."""
+        self._emit(message, record=record)
 
     def flush(self) -> None:
         """No-op for Prometheus sink."""

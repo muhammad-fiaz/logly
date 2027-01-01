@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -76,3 +77,37 @@ class TestPrometheusLogSinkClose:
     def test_close_noop(self) -> None:
         sink = object.__new__(PrometheusLogSink)
         sink.close()
+
+
+def test_prometheus_sink_handles_message_without_level_token() -> None:
+    labels_seen: list[str] = []
+
+    class _FakeMetric:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def labels(self, **kwargs: str) -> _FakeMetric:
+            labels_seen.append(kwargs["level"])
+            return self
+
+        def inc(self) -> None:
+            pass
+
+        def observe(self, value: float) -> None:
+            pass
+
+        def set(self, value: float) -> None:
+            pass
+
+    fake_mod = types.SimpleNamespace(
+        Counter=_FakeMetric,
+        Gauge=_FakeMetric,
+        Histogram=_FakeMetric,
+    )
+    with patch.dict(sys.modules, {"prometheus_client": fake_mod}):
+        from logly.integrations.prometheus import PrometheusLogSink
+
+        sink = PrometheusLogSink()
+        sink.write("plain message without severity keyword")
+
+    assert labels_seen == ["INFO"]

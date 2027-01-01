@@ -53,10 +53,11 @@ def _check_starlette() -> None:
 
 
 class LoglyMiddleware:
-    """ASGI middleware that contextualizes each request with metadata.
+    """Pure ASGI middleware that contextualizes each request with metadata.
 
     Adds ``request_id``, ``method``, ``path``, ``client``, and ``user_agent``
-    to the Logly context for the duration of each request.
+    to the Logly context for the duration of each HTTP or WebSocket request
+    and logs the response status code and duration on completion.
 
     Usage::
 
@@ -72,26 +73,50 @@ class LoglyMiddleware:
 
         Args:
             app: The ASGI application to wrap.
-            **kwargs: Additional arguments passed to Starlette's
-                ``BaseHTTPMiddleware``.
+            **kwargs: Accepted for backwards compatibility (unused).
         """
+        _ = kwargs
         _check_starlette()
-        from starlette.middleware.base import BaseHTTPMiddleware  # pragma: no cover
-
-        self._middleware = BaseHTTPMiddleware(app, **kwargs)
+        self.app = app
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] not in {"http", "websocket"}:
-            return await self._middleware(scope, receive, send)
+            return await self.app(scope, receive, send)
 
         request_id = str(uuid.uuid4())
+        method = scope.get("method", "WS" if scope["type"] == "websocket" else "UNKNOWN")
+        path = scope.get("path", "/")
+        client_info = scope.get("client")
+        client = str(client_info[0]) if client_info else "unknown"
+        user_agent = ""
+        for raw_key, raw_val in scope.get("headers") or ():
+            if bytes(raw_key).lower() == b"user-agent":
+                user_agent = bytes(raw_val).decode("latin-1", errors="replace")
+                break
 
-        with logger.contextualize(request_id=request_id):
+        status_code: int | None = None
+
+        async def _send_wrapper(message: Any) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                status_code = message.get("status")
+            await send(message)
+
+        with logger.contextualize(
+            request_id=request_id,
+            method=method,
+            path=path,
+            client=client,
+            user_agent=user_agent,
+        ):
             start = time.perf_counter()
             try:
-                await self._middleware(scope, receive, send)
+                await self.app(scope, receive, _send_wrapper)
                 elapsed_ms = (time.perf_counter() - start) * 1000
-                logger.info("request completed {:.1f}ms", elapsed_ms)
+                if status_code is not None:
+                    logger.info("{} {} {} {:.1f}ms", method, path, status_code, elapsed_ms)
+                else:
+                    logger.info("request completed {:.1f}ms", elapsed_ms)
             except Exception:
                 elapsed_ms = (time.perf_counter() - start) * 1000
                 logger.exception("request failed {:.1f}ms", elapsed_ms)

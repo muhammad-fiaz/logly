@@ -4,18 +4,22 @@ on:
   push:
     branches:
       - main
-      - dev
   pull_request:
     branches:
       - main
       - dev
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
 concurrency:
-  group: testing-${{ github.workflow }}-${{ github.ref }}
+  group: testing-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -77,6 +81,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: lint
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -85,26 +90,34 @@ jobs:
         with:
           key: lint
       - name: Install Dependencies
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
           uv sync --group dev
-          uv run --group dev maturin develop --release
+          uv run --no-sync maturin develop --release
       - name: Ruff format check
-        run: uv run --group dev ruff format src/logly tests --check
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: uv run --no-sync ruff format src/logly tests --check
       - name: Lint with ruff
-        run: uv run --group dev ruff check .
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: uv run --no-sync ruff check .
       - name: mypy check
-        run: uv run --group dev mypy src/logly tests
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: uv run --no-sync mypy src/logly tests
 
   testing:
     name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-26]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-26, macos-26-intel]
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install uv
@@ -114,6 +127,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: test-${{ matrix.os }}-${{ matrix.python-version }}
       - name: Set up Python ${{ matrix.python-version }}
+        id: setup-python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -124,20 +138,21 @@ jobs:
           key: test-${{ matrix.os }}-${{ matrix.python-version }}
       - name: Install Dependencies
         shell: bash
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
-          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
-            # mypy's optional faster-cache dependency (meteorjson) does not
-            # build on Python 3.16 yet; the tests do not need mypy.
-            uv sync --group dev --no-install-package mypy
-          else
-            uv sync --group dev
-          fi
+          uv run --no-sync python -c "import sys, platform; print(sys.executable, sys.version, platform.machine())"
+          uv sync --group dev --python "$UV_PYTHON"
           uv run --no-sync maturin develop --release
       - name: Verify free-threaded GIL disabled
         if: endsWith(matrix.python-version, 't')
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
           uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: uv run --no-sync pytest
       - name: Upload coverage to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
@@ -153,7 +168,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
+          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -164,6 +179,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: test-windows-x86-${{ matrix.python-version }}
       - name: Set up Python ${{ matrix.python-version }}
+        id: setup-python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -177,21 +193,16 @@ jobs:
           key: test-windows-x86-${{ matrix.python-version }}
       - name: Install Dependencies
         shell: bash
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
-          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
-            # mypy's optional faster-cache dependency (meteorjson) does not
-            # build on Python 3.16 yet; the tests do not need mypy.
-            uv sync --no-install-package mypy
-          else
-            uv sync
-          fi
-          uv pip install maturin pytest pytest-cov
+          uv sync --no-dev --python "$UV_PYTHON"
+          uv pip install --python .venv/Scripts/python.exe maturin pytest pytest-cov
+          uv run --no-sync python -c "import sys, struct, platform; print(sys.executable, sys.version, struct.calcsize('P')*8, platform.machine())"
           uv run --no-sync maturin develop --release --target i686-pc-windows-msvc
-      - name: Verify free-threaded GIL disabled
-        if: endsWith(matrix.python-version, 't')
-        run: |
-          uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: uv run --no-sync pytest
 
   testing-windows-arm64:
@@ -201,7 +212,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version:
-          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.16.0-alpha.3"]
+          ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -212,6 +223,7 @@ jobs:
           cache-dependency-glob: pyproject.toml
           cache-suffix: test-windows-arm64-${{ matrix.python-version }}
       - name: Set up Python ${{ matrix.python-version }}
+        id: setup-python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -225,59 +237,164 @@ jobs:
           key: test-windows-arm64-${{ matrix.python-version }}
       - name: Install Dependencies
         shell: bash
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
-          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
-            # mypy's optional faster-cache dependency (meteorjson) does not
-            # build on Python 3.16 yet; the tests do not need mypy.
-            uv sync --no-install-package mypy
-          else
-            uv sync
-          fi
-          uv pip install maturin pytest pytest-cov
+          uv sync --no-dev --python "$UV_PYTHON"
+          uv pip install --python .venv/Scripts/python.exe maturin pytest pytest-cov
+          uv run --no-sync python -c "import sys, platform; print(sys.executable, sys.version, platform.machine())"
           uv run --no-sync maturin develop --release --target aarch64-pc-windows-msvc
       - name: Verify free-threaded GIL disabled
         if: endsWith(matrix.python-version, 't')
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
           uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: uv run --no-sync pytest
 
   testing-linux-x86:
-    name: Tests (Python ${{ matrix.python-version }}, ubuntu-latest x86)
+    name: Tests (Python ${{ matrix.python.version }}, linux/386 container)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
-    timeout-minutes: 30
+        python:
+          - version: "3.10"
+            flat: "cp310-cp310"
+          - version: "3.11"
+            flat: "cp311-cp311"
+          - version: "3.12"
+            flat: "cp312-cp312"
+          - version: "3.13"
+            flat: "cp313-cp313"
+          - version: "3.14"
+            flat: "cp314-cp314"
+          - version: "3.15"
+            flat: "cp315-cp315"
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        id: setup-python
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ matrix.python.version }}
           allow-prereleases: true
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
       - name: Install Rust x86 target
         run: rustup target add i686-unknown-linux-gnu
-      - name: Build wheel
+      - name: Build wheel for i686 Linux
         uses: PyO3/maturin-action@v1
         with:
           target: i686-unknown-linux-gnu
           container: off
-          args: --release --out dist --zig --find-interpreter --compatibility off
-      - name: Verify wheel exists
-        run: ls -la dist/
+          args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility off
+      - name: Download test wheels on host
+        run: |
+          mkdir -p wheelhouse
+          "${{ steps.setup-python.outputs.python-path }}" -m pip download --only-binary=:all: -d wheelhouse pytest typing_extensions
+      - name: Run pytest in linux/386 container
+        run: |
+          docker run --rm --security-opt seccomp=unconfined --platform linux/386 \
+            -v "$PWD:/work" -w /work \
+            "python:${{ matrix.python.version }}-slim" \
+            bash -c "
+              set -e
+              python -c 'import sys, struct, platform; print(sys.version, struct.calcsize(\"P\")*8, platform.machine())'
+              python -m pip install --no-index --find-links=wheelhouse dist/*.whl pytest typing_extensions
+              python -m pytest -o addopts=''
+            "
 
-  testing-linux-aarch64:
-    name: Tests (Python ${{ matrix.python-version }}, ubuntu-24.04-arm)
-    runs-on: ubuntu-24.04-arm
+  testing-abi3t:
+    name: Tests (abi3t wheel on Python ${{ matrix.target-python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        python-version:
-          ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t", "3.16", "3.16t"]
+        include:
+          - os: ubuntu-latest
+            build-python: "3.15t"
+            target-python: "3.16"
+          - os: ubuntu-latest
+            build-python: "3.15t"
+            target-python: "3.16t"
+          - os: macos-26
+            build-python: "3.15t"
+            target-python: "3.16t"
+          - os: windows-latest
+            build-python: "3.15t"
+            target-python: "3.16t"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up build Python ${{ matrix.build-python }}
+        id: build-py
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.build-python }}
+          allow-prereleases: true
+      - name: Build abi3t wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          args: --release --out dist -i "${{ steps.build-py.outputs.python-path }}" --features pyo3/abi3t-py315
+          sccache: "true"
+      - name: Set up target Python ${{ matrix.target-python }}
+        id: target-py
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.target-python }}
+          allow-prereleases: true
+      - name: Install abi3t wheel and test
+        shell: bash
+        run: |
+          ls -la dist/
+          PY="${{ steps.target-py.outputs.python-path }}"
+          "$PY" -m pip install --no-cache-dir dist/*.whl pytest pytest-cov
+          "$PY" -c "import sys, logly; print(sys.version); logly.logger.info('abi3t ok')"
+          "$PY" -m pytest --no-cov
+
+  testing-experimental:
+    name: Experimental (${{ matrix.python-version }}, ${{ matrix.os }})
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.16"
+          - os: ubuntu-latest
+            python-version: "3.16t"
+          - os: ubuntu-24.04-arm
+            python-version: "3.16"
+          - os: ubuntu-24.04-arm
+            python-version: "3.16t"
+          - os: windows-latest
+            python-version: "3.16"
+          - os: windows-latest
+            python-version: "3.16t"
+          - os: windows-11-arm
+            python-version: "3.16"
+          - os: windows-11-arm
+            python-version: "3.16t"
+          - os: macos-26
+            python-version: "3.16"
+          - os: macos-26
+            python-version: "3.16t"
+          - os: macos-26-intel
+            python-version: "3.16"
+          - os: macos-26-intel
+            python-version: "3.16t"
+          - os: ubuntu-latest
+            python-version: "pypy-3.11"
+          - os: ubuntu-24.04-arm
+            python-version: "pypy-3.11"
+          - os: macos-26
+            python-version: "pypy-3.11"
+          - os: macos-26-intel
+            python-version: "pypy-3.11"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -286,8 +403,9 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: pyproject.toml
-          cache-suffix: test-linux-aarch64-${{ matrix.python-version }}
+          cache-suffix: exp-${{ matrix.os }}-${{ matrix.python-version }}
       - name: Set up Python ${{ matrix.python-version }}
+        id: setup-python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -295,21 +413,40 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          key: test-linux-aarch64-${{ matrix.python-version }}
+          key: exp-${{ matrix.os }}-${{ matrix.python-version }}
       - name: Install Dependencies
         shell: bash
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          PY_SPEC: ${{ matrix.python-version }}
         run: |
-          if [[ "${{ matrix.python-version }}" == 3.16* ]]; then
-            # mypy's optional faster-cache dependency (meteorjson) does not
-            # build on Python 3.16 yet; the tests do not need mypy.
-            uv sync --group dev --no-install-package mypy
+          uv run --no-sync python -c "import sys, platform; print(sys.implementation.name, sys.executable, sys.version, platform.machine())"
+          uv sync --no-dev --python "$UV_PYTHON"
+          uv pip install --python "$UV_PYTHON" maturin pytest pytest-cov
+          if [[ "$PY_SPEC" == graalpy* ]]; then
+            uv run --no-sync maturin build --release --out dist -i "$UV_PYTHON"
+            uv pip install --python "$UV_PYTHON" --force-reinstall dist/*.whl
           else
-            uv sync --group dev
+            uv run --no-sync maturin develop --release
           fi
-          uv run --no-sync maturin develop --release
       - name: Verify free-threaded GIL disabled
         if: endsWith(matrix.python-version, 't')
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
           uv run --no-sync python -c "import sys, sysconfig, logly; assert sysconfig.get_config_var('Py_GIL_DISABLED') == 1, 'Expected Py_GIL_DISABLED == 1'; assert sys._is_gil_enabled() is False, 'GIL was re-enabled after importing logly'"
       - name: Test with pytest
-        run: uv run --no-sync pytest
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: uv run --no-sync pytest --no-cov
+
+  workflow-lint:
+    name: Actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install and run actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color

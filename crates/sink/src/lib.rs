@@ -25,6 +25,7 @@
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]
 
+pub use concurrency::Backpressure;
 use error::{LoglyError, LoglyResult};
 use filter::Filter;
 use format::Formatter;
@@ -57,6 +58,42 @@ pub trait Sink: Send + Sync {
     ///
     /// Returns an error when writing or formatting fails.
     fn handle(&self, record: &LogRecord) -> LoglyResult<()>;
+
+    /// Handles a batch of accepted log records in order.
+    ///
+    /// Override this when acquiring a shared resource (such as the Python GIL)
+    /// once per batch avoids per-record synchronization overhead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing or formatting fails.
+    fn handle_batch(&self, records: &[LogRecord]) -> LoglyResult<()> {
+        for record in records {
+            self.handle(record)?;
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when [`handle`](Self::handle) never blocks on I/O,
+    /// mutexes held by Python callbacks, or backpressure waits.
+    fn is_nonblocking(&self) -> bool {
+        false
+    }
+
+    /// Handles one record without blocking on backpressure waits (falling
+    /// back to dropping newest when a blocking queue is full).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing, formatting, or enqueueing fails.
+    fn handle_nonblocking(&self, record: &LogRecord) -> LoglyResult<()> {
+        self.handle(record)
+    }
+
+    /// Returns the number of records dropped by this sink due to overflow.
+    fn dropped_count(&self) -> u64 {
+        0
+    }
 
     /// Flushes buffered data.
     ///
@@ -94,7 +131,7 @@ pub enum Stream {
 /// Console sink for standard output or error.
 ///
 /// Renders records using the configured formatter and optionally applies
-/// ANSI colorization via [`color::paint`].
+/// ANSI colorization.
 ///
 /// # Examples
 ///
@@ -148,8 +185,7 @@ impl Sink for ConsoleSink {
         if !self.filter.accept(record) {
             return Ok(());
         }
-        let line = self.formatter.format(record)?;
-        let line = color::parse_log_markup(&record.level, &line, self.colorize);
+        let line = self.formatter.format_styled(record, self.colorize)?;
         match self.stream {
             Stream::Stdout => writeln!(stdout(), "{line}")?,
             Stream::Stderr => writeln!(stderr(), "{line}")?,
@@ -193,6 +229,9 @@ pub type RotatedPathNamer = Arc<dyn Fn(&Path) -> PathBuf + Send + Sync>;
 pub struct FileSink {
     path: PathBuf,
     file: Mutex<Option<File>>,
+    /// Tracked byte size of the currently open file, avoiding per-write
+    /// `path.exists()` + `path.metadata()` syscalls under size rotation.
+    written_bytes: std::sync::atomic::AtomicU64,
     formatter: Box<dyn Formatter>,
     filter: Box<dyn Filter>,
     append: bool,
@@ -250,10 +289,12 @@ impl FileSink {
         watch: bool,
     ) -> LoglyResult<Self> {
         let path = path.as_ref().to_path_buf();
-        let file = if delay {
-            None
+        let (file, initial_size) = if delay {
+            (None, 0)
         } else {
-            if let Some(parent) = path.parent() {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
                 std::fs::create_dir_all(parent)?;
             }
             let f = OpenOptions::new()
@@ -262,11 +303,13 @@ impl FileSink {
                 .append(append)
                 .truncate(!append)
                 .open(&path)?;
-            Some(f)
+            let sz = f.metadata().map_or(0, |m| m.len());
+            (Some(f), sz)
         };
         Ok(Self {
             path,
             file: Mutex::new(file),
+            written_bytes: std::sync::atomic::AtomicU64::new(initial_size),
             formatter,
             filter,
             append,
@@ -292,6 +335,67 @@ impl FileSink {
         self
     }
 
+    /// Evaluates whether the sink should rotate after writing `line_bytes`.
+    fn should_rotate(&self, current_size: u64, line_bytes: usize) -> LoglyResult<bool> {
+        let mut rotate = match &self.rotation {
+            rotate::RotationPolicy::Never => false,
+            rotate::RotationPolicy::SizeBytes(max_bytes) => {
+                current_size.saturating_add(line_bytes as u64) > *max_bytes
+            }
+            policy => matches!(
+                rotate::check_rotation(&self.path, policy, line_bytes)?,
+                rotate::RotationAction::RotateTo(_)
+            ),
+        };
+        if !rotate && let Some(check) = &self.rotation_check {
+            rotate = check(&self.path, current_size)?;
+        }
+        Ok(rotate)
+    }
+
+    fn resolve_rotated_path(&self, default_rotated: PathBuf) -> PathBuf {
+        let Some(namer) = &self.namer else {
+            return default_rotated;
+        };
+        let is_valid_dest = |candidate: &Path| {
+            if candidate.as_os_str().is_empty() || candidate.exists() {
+                return false;
+            }
+            let compressed_collision = compress::CompressionCodec::extension(&self.compression)
+                .is_some_and(|ext| {
+                    let sibling = if let Some(cur) = candidate.extension().filter(|e| !e.is_empty())
+                    {
+                        candidate.with_extension(format!("{}.{}", cur.to_string_lossy(), ext))
+                    } else {
+                        let mut os = candidate.as_os_str().to_owned();
+                        os.push(".");
+                        os.push(ext);
+                        PathBuf::from(os)
+                    };
+                    sibling.exists()
+                });
+            !compressed_collision
+        };
+
+        let first = namer(&default_rotated);
+        if is_valid_dest(&first) {
+            return first;
+        }
+        for idx in 1..=64_u32 {
+            let mut os = default_rotated.as_os_str().to_owned();
+            os.push(format!(".{idx}"));
+            let next = namer(&PathBuf::from(os));
+            if next == first {
+                // Constant/non-varying namer: fall back immediately.
+                break;
+            }
+            if is_valid_dest(&next) {
+                return next;
+            }
+        }
+        default_rotated
+    }
+
     /// Renames the current file, reopens the sink, and applies compression
     /// and retention to the rotated artifact.
     ///
@@ -314,55 +418,7 @@ impl FileSink {
         // falls back to the default so existing files are never
         // overwritten.
         let default_rotated = rotate::generate_rotated_path_reserving(&self.path, &reserved);
-        let rotated = match &self.namer {
-            Some(namer) => {
-                let is_valid_dest = |candidate: &Path| {
-                    if candidate.as_os_str().is_empty() || candidate.exists() {
-                        return false;
-                    }
-                    let compressed_collision = compress::CompressionCodec::extension(
-                        &self.compression,
-                    )
-                    .is_some_and(|ext| {
-                        let sibling = if let Some(cur) =
-                            candidate.extension().filter(|e| !e.is_empty())
-                        {
-                            candidate.with_extension(format!("{}.{}", cur.to_string_lossy(), ext))
-                        } else {
-                            let mut os = candidate.as_os_str().to_owned();
-                            os.push(".");
-                            os.push(ext);
-                            PathBuf::from(os)
-                        };
-                        sibling.exists()
-                    });
-                    !compressed_collision
-                };
-
-                let first = namer(&default_rotated);
-                if is_valid_dest(&first) {
-                    first
-                } else {
-                    let mut chosen = None;
-                    for idx in 1..=64_u32 {
-                        let mut os = default_rotated.as_os_str().to_owned();
-                        os.push(format!(".{idx}"));
-                        let numbered_default = PathBuf::from(os);
-                        let next = namer(&numbered_default);
-                        if next == first {
-                            // Constant/non-varying namer: fall back immediately.
-                            break;
-                        }
-                        if is_valid_dest(&next) {
-                            chosen = Some(next);
-                            break;
-                        }
-                    }
-                    chosen.unwrap_or(default_rotated)
-                }
-            }
-            None => default_rotated,
-        };
+        let rotated = self.resolve_rotated_path(default_rotated);
         if self.path.exists() {
             if let Some(parent) = rotated.parent()
                 && !parent.as_os_str().is_empty()
@@ -377,15 +433,27 @@ impl FileSink {
             .append(self.append)
             .truncate(!self.append)
             .open(&self.path)?;
+        self.written_bytes.store(
+            f.metadata().map_or(0, |m| m.len()),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         **guard = Some(f);
 
         let mut artifact = rotated;
-        if self.compression != compress::CompressionCodec::None
-            && let Ok(compressed) = compress::compress_file(&artifact, &self.compression)
-            && compressed != artifact
-        {
-            let _ = std::fs::remove_file(&artifact);
-            artifact = compressed;
+        if self.compression != compress::CompressionCodec::None {
+            match compress::compress_file(&artifact, &self.compression) {
+                Ok(compressed) if compressed != artifact => {
+                    let _ = std::fs::remove_file(&artifact);
+                    artifact = compressed;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!(
+                        "logly: failed to compress rotated file {}: {error}",
+                        artifact.display()
+                    );
+                }
+            }
         }
 
         let keep_count = self.retention.count;
@@ -422,7 +490,7 @@ impl Sink for FileSink {
         if !self.filter.accept(record) {
             return Ok(());
         }
-        let line = color::parse_log_markup(&record.level, &self.formatter.format(record)?, false);
+        let line = self.formatter.format_styled(record, false)?;
         let line_bytes = line.len() + 1; // plus newline
 
         let mut guard = self
@@ -438,7 +506,9 @@ impl Sink for FileSink {
         }
 
         if guard.is_none() {
-            if let Some(parent) = self.path.parent() {
+            if let Some(parent) = self.path.parent()
+                && !parent.as_os_str().is_empty()
+            {
                 std::fs::create_dir_all(parent)?;
             }
             let f = OpenOptions::new()
@@ -447,34 +517,31 @@ impl Sink for FileSink {
                 .append(self.append)
                 .truncate(!self.append)
                 .open(&self.path)?;
+            self.written_bytes.store(
+                f.metadata().map_or(0, |m| m.len()),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             *guard = Some(f);
         }
 
         // Write the line first so rotation archives contain the triggering data.
         // Flush errors are propagated: a failed flush means the record may
         // not reach disk, and the caller must be able to observe that.
+        let mut current_size = self
+            .written_bytes
+            .load(std::sync::atomic::Ordering::Relaxed);
         if let Some(ref mut f) = *guard {
             writeln!(f, "{line}")?;
             f.flush()?;
+            current_size = current_size.saturating_add(line_bytes as u64);
+            self.written_bytes
+                .store(current_size, std::sync::atomic::Ordering::Relaxed);
         }
 
-        // Check rotation after writing. A custom condition is consulted
-        // only when the configured policy does not trigger; its errors
-        // propagate like rotation I/O errors so misbehaving conditions
-        // are observable instead of silently disabling rotation.
-        let mut action = rotate::check_rotation(&self.path, &self.rotation, line_bytes)?;
-        if matches!(action, rotate::RotationAction::None)
-            && let Some(check) = &self.rotation_check
-        {
-            let size = self.path.metadata().map_or(0, |m| m.len());
-            if check(&self.path, size)? {
-                action = rotate::RotationAction::RotateTo(rotate::generate_rotated_path_reserving(
-                    &self.path,
-                    &[],
-                ));
-            }
-        }
-        if let rotate::RotationAction::RotateTo(_) = action {
+        // Check rotation after writing. Size-based rotation compares the
+        // tracked file size directly to avoid path-lookup syscalls and a
+        // discarded path allocation on every write.
+        if self.should_rotate(current_size, line_bytes)? {
             self.rotate(&mut guard)?;
         }
 
@@ -507,32 +574,58 @@ impl Sink for FileSink {
 /// receive the record because dispatch continues past sink errors.
 pub struct EnqueueSink {
     inner: Arc<dyn Sink>,
+    backpressure: concurrency::Backpressure,
     worker: concurrency::BackgroundWorker<LogRecord>,
 }
 
 impl EnqueueSink {
-    /// Wraps a sink in an enqueue background worker.
-    ///
-    /// Creates a background thread with a queue capacity of 1000 records.
-    /// Records that arrive when the queue is full are dropped and reported
-    /// as a [`LoglyError::Concurrency`] error instead of blocking.
+    /// Wraps a sink in an enqueue background worker with default capacity
+    /// (1000) and `DropNewest` backpressure.
     #[must_use]
     pub fn new(inner: Arc<dyn Sink>) -> Self {
+        Self::with_options(inner, 1000, concurrency::Backpressure::DropNewest)
+    }
+
+    /// Wraps a sink in an enqueue background worker with explicit capacity
+    /// and overflow policy.
+    #[must_use]
+    pub fn with_options(
+        inner: Arc<dyn Sink>,
+        capacity: usize,
+        backpressure: concurrency::Backpressure,
+    ) -> Self {
         let inner_clone = Arc::clone(&inner);
-        let worker = concurrency::BackgroundWorker::new(
-            1000,
-            concurrency::Backpressure::DropNewest,
-            move |record: LogRecord| {
-                let _ = inner_clone.handle(&record);
+        let worker = concurrency::BackgroundWorker::new_batched(
+            capacity.max(1),
+            backpressure,
+            64,
+            move |batch: &mut Vec<LogRecord>| {
+                let _ = inner_clone.handle_batch(batch);
             },
         );
-        Self { inner, worker }
+        Self {
+            inner,
+            backpressure,
+            worker,
+        }
     }
 }
 
 impl Sink for EnqueueSink {
     fn handle(&self, record: &LogRecord) -> LoglyResult<()> {
         self.worker.send(record.clone())
+    }
+
+    fn handle_nonblocking(&self, record: &LogRecord) -> LoglyResult<()> {
+        self.worker.send_nonblocking(record.clone())
+    }
+
+    fn dropped_count(&self) -> u64 {
+        self.worker.dropped_count()
+    }
+
+    fn is_nonblocking(&self) -> bool {
+        self.backpressure != concurrency::Backpressure::Block
     }
 
     fn flush(&self) -> LoglyResult<()> {

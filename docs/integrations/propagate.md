@@ -58,3 +58,7 @@ logger.add("app.log", level="DEBUG", rotation="10 MB")
 
 logger.info("This appears in both Logly file and stdlib console output")
 ```
+
+## Behavior on Failure
+
+Uses Python stdlib `logging.Logger.log()` with the real Logly record level (priority-bucketed for custom levels); downstream stdlib handler errors follow stdlib logging error handling.

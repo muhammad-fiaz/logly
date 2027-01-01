@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import datetime
 import sys
+import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -150,3 +153,26 @@ class TestNewRelicSinkFlushClose:
 
         sink = NewRelicSink.__new__(NewRelicSink)
         sink.close()
+
+
+def test_newrelic_forwards_attributes_and_timestamp() -> None:
+    calls: list[dict[str, Any]] = []
+    fake_agent = types.SimpleNamespace(
+        initialize=lambda *a, **kw: None,
+        application=lambda: object(),
+        record_log_event=lambda msg, **kw: calls.append({"msg": msg, **kw}),
+    )
+    fake_nr = types.SimpleNamespace(agent=fake_agent)
+    ts = datetime.datetime(2027, 1, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
+
+    with (
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.dict(sys.modules, {"newrelic": fake_nr, "newrelic.agent": fake_agent}),
+    ):
+        from logly.integrations.newrelic import NewRelicSink
+
+        sink = NewRelicSink()
+        sink.write_record("hello", {"level": "INFO", "time": ts, "extra": {"k": "v"}})
+
+    assert calls[0]["attributes"] == {"k": "v"}
+    assert calls[0]["timestamp"] == ts.timestamp()

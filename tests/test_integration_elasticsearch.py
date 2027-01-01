@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import datetime
 import sys
+import types
 import urllib.request
+from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
 from logly.integrations.elasticsearch import ElasticsearchSink
@@ -118,3 +121,54 @@ class TestElasticsearchSinkClose:
         with patch.dict(sys.modules, {"elasticsearch": None}):
             sink = ElasticsearchSink()
             sink.close()
+
+
+def test_elasticsearch_passes_timeout_and_sanitizes_http_url() -> None:
+    captured_kwargs: list[dict[str, Any]] = []
+
+    class _FakeES:
+        def __init__(self, **kw: Any) -> None:
+            captured_kwargs.append(kw)
+
+        def index(self, **_kw: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    with patch.dict(sys.modules, {"elasticsearch": types.SimpleNamespace(Elasticsearch=_FakeES)}):
+        from logly.integrations.elasticsearch import ElasticsearchSink
+
+        ElasticsearchSink("https://es.invalid:9200/", index="logs-{time:YYYY.MM.DD}", timeout=7.5)
+    assert captured_kwargs[0]["request_timeout"] == 7.5
+
+    seen_urls: list[str] = []
+
+    class _Resp:
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> Literal[False]:
+            return False
+
+        def read(self) -> bytes:
+            return b"{}"
+
+    def _fake_open(req: urllib.request.Request, timeout: float = 5.0) -> _Resp:
+        seen_urls.append(req.full_url)
+        return _Resp()
+
+    fixed = datetime.datetime(2027, 1, 2, 0, 0, 0, tzinfo=datetime.timezone.utc)
+    with patch.dict(sys.modules, {"elasticsearch": None}):  # type: ignore[dict-item]
+        from logly.integrations.elasticsearch import ElasticsearchSink
+
+        sink = ElasticsearchSink("http://127.0.0.1:9200/", index="logs-{time:YYYY.MM.DD}")
+        with (
+            patch("logly.integrations.elasticsearch.datetime") as fake_dt,
+            patch("urllib.request.urlopen", side_effect=_fake_open),
+        ):
+            fake_dt.datetime.now.return_value = fixed
+            fake_dt.timezone = datetime.timezone
+            sink.write("hello")
+
+    assert seen_urls == ["http://127.0.0.1:9200/logs-2027.01.02/_doc"]

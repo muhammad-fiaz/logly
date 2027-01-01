@@ -99,7 +99,9 @@ class LoglyRichSink:
 
     def flush(self) -> None:
         """Flush the Rich console."""
-        self._console.file.flush()  # pragma: no cover
+        flush_fn = getattr(self._console.file, "flush", None)
+        if callable(flush_fn):
+            flush_fn()  # pragma: no cover
 
 
 RichSink = LoglyRichSink

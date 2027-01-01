@@ -85,41 +85,63 @@ class RedisHandler:
         if importlib.util.find_spec("redis") is None:  # pragma: no cover
             raise ImportError(_IMPORT_MSG)  # pragma: no cover
 
+        if max_stream_len <= 0:
+            raise ValueError(f"max_stream_len must be positive, got {max_stream_len}")
+
         redis_mod = importlib.import_module("redis")  # pragma: no cover
 
         self._client = redis_mod.Redis.from_url(
             url,
             socket_timeout=timeout,
+            socket_connect_timeout=timeout,
             decode_responses=True,
         )
         self.key = key
         self.mode = mode
         self.max_stream_len = max_stream_len
+        self._logly_close_on_remove = True
 
     def write(self, message: str) -> None:
         """Push one log entry to Redis."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         entry = json.dumps(
             {
                 "message": strip_ansi(message.rstrip("\n")),
                 "timestamp": time.time(),
-            }
+            },
+            default=json_default,
         )
 
-        if self.mode == "stream":
-            self._client.xadd(  # pragma: no cover
-                self.key,
-                {"message": entry},
-                maxlen=self.max_stream_len,
-            )
-        else:
-            self._client.lpush(self.key, entry)  # pragma: no cover
-            self._client.ltrim(self.key, 0, self.max_stream_len - 1)  # pragma: no cover
+        try:
+            with suppress_logly_recursion():
+                if self.mode == "stream":
+                    self._client.xadd(  # pragma: no cover
+                        self.key,
+                        {"message": entry},
+                        maxlen=self.max_stream_len,
+                    )
+                else:
+                    pipe = self._client.pipeline(transaction=True)
+                    pipe.lpush(self.key, entry)  # pragma: no cover
+                    pipe.ltrim(self.key, 0, self.max_stream_len - 1)  # pragma: no cover
+                    pipe.execute()  # pragma: no cover
+        except Exception as exc:
+            report_error("RedisHandler", RuntimeError(type(exc).__name__))
 
     def flush(self) -> None:
         """No-op for Redis handler."""
 
     def close(self) -> None:
         """Close the Redis connection."""
-        self._client.close()  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._client.close()  # pragma: no cover
+        except Exception as exc:
+            report_error("RedisHandler", RuntimeError(type(exc).__name__))

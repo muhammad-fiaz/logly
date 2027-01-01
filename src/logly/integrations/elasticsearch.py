@@ -21,9 +21,15 @@ Install with::
 
 from __future__ import annotations
 
+import base64
+import datetime
 import json
+import re
+import urllib.parse
 import urllib.request
 from typing import Any
+
+_TIME_INDEX_RE = re.compile(r"\{time:([^}]+)\}")
 
 _IMPORT_MSG = (  # pragma: no cover
     "elasticsearch is required for Logly Elasticsearch integration.\n"
@@ -84,10 +90,11 @@ class ElasticsearchSink:
         """
         self._client: Any = None
         self._use_client = False
+        self._password = password
         try:
             from elasticsearch import Elasticsearch  # pragma: no cover
 
-            kwargs: dict[str, Any] = {"hosts": [endpoint]}
+            kwargs: dict[str, Any] = {"hosts": [endpoint], "request_timeout": timeout}
             if username and password:
                 kwargs["basic_auth"] = (username, password)
             self._client = Elasticsearch(**kwargs)
@@ -95,44 +102,94 @@ class ElasticsearchSink:
         except ImportError:
             pass
 
-        self.endpoint = endpoint
+        self.endpoint = endpoint.rstrip("/")
         self.index = index
         self.timeout = timeout
         self._auth = None
         if username and password:
-            import base64
-
             self._auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+        self._logly_close_on_remove = True
+
+    def _resolve_index(self) -> str:
+        """Render ``{time:FORMAT}`` tokens in the index pattern using UTC time."""
+        if "{time:" not in self.index:
+            return self.index
+        now = datetime.datetime.now(tz=datetime.timezone.utc)
+
+        def _replace(match: re.Match[str]) -> str:
+            fmt = match.group(1)
+            fmt = (
+                fmt.replace("YYYY", "%Y")
+                .replace("YY", "%y")
+                .replace("MM", "%m")
+                .replace("DD", "%d")
+                .replace("HH", "%H")
+                .replace("mm", "%M")
+                .replace("ss", "%S")
+            )
+            return now.strftime(fmt)
+
+        return _TIME_INDEX_RE.sub(_replace, self.index)
 
     def write(self, message: str) -> None:
         """Index one log entry."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            redact_url,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        if self._use_client and self._client is not None:
-            self._client.index(  # pragma: no cover
-                index=self.index,
-                document={"message": msg},
+        index_name = self._resolve_index()
+        try:
+            with suppress_logly_recursion():
+                if self._use_client and self._client is not None:
+                    self._client.index(  # pragma: no cover
+                        index=index_name,
+                        document={"message": msg},
+                    )
+                    return
+
+                # Fallback to raw HTTP
+                doc = json.dumps({"message": msg}, default=json_default).encode("utf-8")
+                encoded_index = urllib.parse.quote(index_name, safe="")
+                url = f"{self.endpoint}/{encoded_index}/_doc"
+                headers: dict[str, str] = {"Content-Type": "application/json"}
+                if self._auth:
+                    headers["Authorization"] = f"Basic {self._auth}"
+
+                request = urllib.request.Request(url, data=doc, headers=headers, method="POST")
+                with urllib.request.urlopen(
+                    request, timeout=self.timeout
+                ) as response:  # pragma: no cover
+                    response.read()
+        except Exception as exc:
+            err_msg = str(exc)
+            password = getattr(self, "_password", None)
+            if password:
+                err_msg = err_msg.replace(password, "***")
+            report_error(
+                "ElasticsearchSink", RuntimeError(f"{redact_url(self.endpoint)}: {err_msg}")
             )
-            return
-
-        # Fallback to raw HTTP
-        doc = json.dumps({"message": msg}).encode("utf-8")
-        url = f"{self.endpoint}/{self.index}/_doc"
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self._auth:
-            headers["Authorization"] = f"Basic {self._auth}"
-
-        request = urllib.request.Request(url, data=doc, headers=headers, method="POST")
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:  # pragma: no cover
-            response.read()
 
     def flush(self) -> None:
         """Flush Elasticsearch bulk operations."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         if self._use_client and self._client is not None:
-            self._client.indices.refresh(index=self.index)  # pragma: no cover
+            try:
+                self._client.indices.refresh(index=self._resolve_index())  # pragma: no cover
+            except Exception as exc:
+                report_error("ElasticsearchSink", exc)
 
     def close(self) -> None:
         """Close the Elasticsearch client."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
         if self._use_client and self._client is not None:
-            self._client.close()  # pragma: no cover
+            try:
+                self._client.close()  # pragma: no cover
+            except Exception as exc:
+                report_error("ElasticsearchSink", exc)

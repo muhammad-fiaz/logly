@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from logly.integrations.apscheduler import (
     APSchedulerHandler,
     _resolve_level,
@@ -141,3 +143,20 @@ class TestSetupApschedulerLogging:
             setup_apscheduler_logging()
             mock_logger.setLevel.assert_called()
             assert mock_logger.propagate is False
+
+
+def test_apscheduler_and_rq_report_emit_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    from logly.integrations import apscheduler as ap_mod
+    from logly.integrations import rq as rq_mod
+
+    rec = logging.LogRecord("job", logging.INFO, "", 0, "run", (), None)
+    with patch.object(ap_mod, "logger") as mock_logger:
+        mock_logger.opt.return_value.log.side_effect = RuntimeError("ap fail")
+        ap_mod.APSchedulerHandler().emit(rec)
+    with patch.object(rq_mod, "logger") as mock_logger:
+        mock_logger.opt.return_value.log.side_effect = RuntimeError("rq fail")
+        rq_mod.RQHandler().emit(rec)
+
+    err = capsys.readouterr().err
+    assert "APSchedulerHandler" in err
+    assert "RQHandler" in err

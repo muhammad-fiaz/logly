@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from logly.integrations.slack import SlackHandler
+
 
 class TestSlackHandlerInit:
     def test_init_defaults(self) -> None:
@@ -106,3 +110,12 @@ class TestSlackHandlerFlushClose:
 
         handler = SlackHandler()
         handler.close()
+
+
+def test_slack_reports_error_redacted(capsys: pytest.CaptureFixture[str]) -> None:
+    handler = SlackHandler("https://hooks.slack.invalid/services/T/B/SLACK_SECRET")
+    with patch("urllib.request.urlopen", side_effect=OSError("network down SLACK_SECRET")):
+        handler.write("fail")
+    err = capsys.readouterr().err
+    assert "SlackHandler" in err
+    assert "SLACK_SECRET" not in err

@@ -94,3 +94,7 @@ logger.add(handler, level="INFO")
 logger.info("Order created", order_id="ord-789")
 logger.error("Inventory sync failed")
 ```
+
+## Behavior on Failure
+
+Missing `psycopg2` raises `ImportError` naming `logly[postgresql]`. Invalid table names (non-identifier or > 63 bytes) raise `ValueError`. Failed inserts roll back the transaction and report the error type to stderr without leaking DSN credentials. `logger.remove()` closes the connection.

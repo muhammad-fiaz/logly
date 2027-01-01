@@ -88,15 +88,17 @@ class PostgresHandler:
         if importlib.util.find_spec("psycopg2") is None:  # pragma: no cover
             raise ImportError(_IMPORT_MSG)  # pragma: no cover
 
-        if not _IDENTIFIER_RE.match(table):
+        if not _IDENTIFIER_RE.match(table) or len(table.encode("utf-8")) > 63:
             raise ValueError(
-                f"Invalid table name {table!r}. Table names must be alphanumeric identifiers."
+                f"Invalid table name {table!r}. Table names must be alphanumeric identifiers "
+                "of at most 63 bytes."
             )
 
         import psycopg2 as _psycopg2  # noqa: PLC0415  # pragma: no cover
 
-        self._conn = _psycopg2.connect(dsn)  # pragma: no cover
+        self._conn = _psycopg2.connect(dsn, connect_timeout=5)  # pragma: no cover
         self._table = table
+        self._logly_close_on_remove = True
 
         if create_table:
             self._ensure_table()
@@ -109,19 +111,41 @@ class PostgresHandler:
 
     def write(self, message: str) -> None:
         """Insert one log entry into PostgreSQL."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
-        with self._conn.cursor() as cur:
-            cur.execute(  # pragma: no cover
-                f"INSERT INTO {self._table} (message, timestamp) VALUES (%s, %s)",
-                (strip_ansi(message.rstrip("\n")), time.time()),
-            )
-        self._conn.commit()  # pragma: no cover
+        try:
+            with suppress_logly_recursion():
+                with self._conn.cursor() as cur:
+                    cur.execute(  # pragma: no cover
+                        f"INSERT INTO {self._table} (message, timestamp) VALUES (%s, %s)",
+                        (strip_ansi(message.rstrip("\n")), time.time()),
+                    )
+                self._conn.commit()  # pragma: no cover
+        except Exception as exc:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+            report_error("PostgresHandler", RuntimeError(type(exc).__name__))
 
     def flush(self) -> None:
         """Commit any pending transaction."""
-        self._conn.commit()  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._conn.commit()  # pragma: no cover
+        except Exception as exc:
+            report_error("PostgresHandler", RuntimeError(type(exc).__name__))
 
     def close(self) -> None:
         """Close the PostgreSQL connection."""
-        self._conn.close()  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._conn.close()  # pragma: no cover
+        except Exception as exc:
+            report_error("PostgresHandler", RuntimeError(type(exc).__name__))

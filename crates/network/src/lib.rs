@@ -1176,82 +1176,32 @@ impl SyslogSink {
     ///
     /// Returns a [`LoglyError::Sink`] if sending fails.
     pub fn send_record(&self, record: &LogRecord) -> LoglyResult<()> {
-        let config = self
-            .config
-            .read()
-            .map_err(|_| LoglyError::Sink("config lock is unavailable".to_owned()))?;
+        let (format, facility, transport, process_name) = {
+            let config = self
+                .config
+                .read()
+                .map_err(|_| LoglyError::Sink("config lock is unavailable".to_owned()))?;
+            (
+                config.format,
+                config.facility,
+                config.transport,
+                config.process_name.clone(),
+            )
+        };
+        let _ = transport;
 
         let severity = Self::level_to_severity(&record.level);
 
-        let formatted = match config.format {
-            SyslogFormat::Rfc3164 => Self::format_rfc3164(
-                config.facility,
-                severity,
-                &config.process_name,
-                &record.message,
-            ),
-            SyslogFormat::Rfc5424 => Self::format_rfc5424(
-                config.facility,
-                severity,
-                &config.process_name,
-                &record.message,
-            ),
+        let formatted = match format {
+            SyslogFormat::Rfc3164 => {
+                Self::format_rfc3164(facility, severity, &process_name, &record.message)
+            }
+            SyslogFormat::Rfc5424 => {
+                Self::format_rfc5424(facility, severity, &process_name, &record.message)
+            }
         };
 
-        match config.transport {
-            SyslogTransport::Udp => {
-                let addr = format!("{}:{}", config.host, config.port);
-                let socket_addr = addr
-                    .to_socket_addrs()
-                    .map_err(|e| LoglyError::Sink(format!("invalid address: {e}")))?
-                    .next()
-                    .ok_or_else(|| LoglyError::Sink("no addresses found".to_owned()))?;
-
-                let mut guard = self
-                    .udp_socket
-                    .lock()
-                    .map_err(|_| LoglyError::Sink("socket lock is unavailable".to_owned()))?;
-
-                if guard.is_none() {
-                    drop(guard);
-                    self.init()?;
-                    guard = self
-                        .udp_socket
-                        .lock()
-                        .map_err(|_| LoglyError::Sink("socket lock is unavailable".to_owned()))?;
-                }
-
-                if let Some(ref socket) = *guard {
-                    socket
-                        .send_to(formatted.as_bytes(), socket_addr)
-                        .map_err(|e| LoglyError::Sink(format!("syslog UDP send failed: {e}")))?;
-                }
-            }
-            SyslogTransport::Tcp => {
-                let mut guard = self
-                    .tcp_stream
-                    .lock()
-                    .map_err(|_| LoglyError::Sink("stream lock is unavailable".to_owned()))?;
-
-                if guard.is_none() {
-                    drop(guard);
-                    self.init()?;
-                    guard = self
-                        .tcp_stream
-                        .lock()
-                        .map_err(|_| LoglyError::Sink("stream lock is unavailable".to_owned()))?;
-                }
-
-                if let Some(ref mut stream) = *guard {
-                    let data = format!("{formatted}\n");
-                    stream
-                        .write_all(data.as_bytes())
-                        .map_err(|e| LoglyError::Sink(format!("syslog TCP send failed: {e}")))?;
-                }
-            }
-        }
-
-        Ok(())
+        self.send_raw(&formatted)
     }
 
     /// Writes a pre-formatted log line via syslog.
@@ -1291,14 +1241,17 @@ impl SyslogSink {
     ///
     /// The message must already include the syslog header/priority.
     fn send_raw(&self, message: &str) -> LoglyResult<()> {
-        let config = self
-            .config
-            .read()
-            .map_err(|_| LoglyError::Sink("config lock is unavailable".to_owned()))?;
+        let (transport, host, port) = {
+            let config = self
+                .config
+                .read()
+                .map_err(|_| LoglyError::Sink("config lock is unavailable".to_owned()))?;
+            (config.transport, config.host.clone(), config.port)
+        };
 
-        match config.transport {
+        match transport {
             SyslogTransport::Udp => {
-                let addr = format!("{}:{}", config.host, config.port);
+                let addr = format!("{host}:{port}");
                 let socket_addr = addr
                     .to_socket_addrs()
                     .map_err(|e| LoglyError::Sink(format!("invalid address: {e}")))?

@@ -95,3 +95,13 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
 ]
 ```
+
+## Parameters (`LoglyMiddleware`)
+
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `get_response` | `Any` | `None` |
+
+## Behavior on Failure
+
+Instantiating `LoglyMiddleware` without Django installed raises `ImportError` naming `logly[django]`. Request exceptions are logged and re-raised so Django's normal error handling continues.

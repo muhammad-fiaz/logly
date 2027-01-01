@@ -45,6 +45,12 @@ use std::sync::Arc;
 /// [`LoggerEngine::remove_sink`].
 pub type SinkId = u64;
 
+/// Removed sinks paired with the superseded snapshot cache.
+///
+/// Returned by [`LoggerEngine::take_sinks`] so callers can drop both outside
+/// any engine lock.
+pub type RemovedSinks = (Vec<Arc<dyn Sink>>, Arc<[Arc<dyn Sink>]>);
+
 /// The central dispatch engine for the logging system.
 ///
 /// `LoggerEngine` owns a registry of sinks and dispatches every log record
@@ -57,6 +63,7 @@ pub type SinkId = u64;
 /// thread or wrapped in a `Mutex` for multi-threaded access.
 pub struct LoggerEngine {
     sinks: HashMap<SinkId, Arc<dyn Sink>>,
+    cached_sinks: Arc<[Arc<dyn Sink>]>,
     next_sink_id: SinkId,
     disabled: BTreeSet<String>,
 }
@@ -73,9 +80,14 @@ impl LoggerEngine {
     pub fn new() -> Self {
         Self {
             sinks: HashMap::new(),
+            cached_sinks: Arc::from([]),
             next_sink_id: 1,
             disabled: BTreeSet::new(),
         }
+    }
+
+    fn rebuild_sink_cache(&mut self) {
+        self.cached_sinks = self.sinks.values().cloned().collect::<Vec<_>>().into();
     }
 
     /// Registers a sink and returns its unique identifier.
@@ -93,7 +105,33 @@ impl LoggerEngine {
         let sink_id = self.next_sink_id;
         self.next_sink_id = self.next_sink_id.saturating_add(1);
         self.sinks.insert(sink_id, sink);
+        self.rebuild_sink_cache();
         sink_id
+    }
+
+    /// Removes a specific sink or all sinks and returns both the removed sinks
+    /// and the superseded cache snapshot so callers can drop them outside any
+    /// engine lock (avoiding deadlocks if a dropped background worker calls back
+    /// into the logger during shutdown).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LoglyError::Sink`] if `sink_id` does not match any
+    /// registered sink.
+    pub fn take_sinks(&mut self, sink_id: Option<SinkId>) -> LoglyResult<RemovedSinks> {
+        let removed = if let Some(sink_id) = sink_id {
+            let sink = self
+                .sinks
+                .remove(&sink_id)
+                .ok_or_else(|| LoglyError::Sink(format!("unknown sink id: {sink_id}")))?;
+            vec![sink]
+        } else {
+            self.sinks.drain().map(|(_, sink)| sink).collect()
+        };
+        let next_cache: Arc<[Arc<dyn Sink>]> =
+            self.sinks.values().cloned().collect::<Vec<_>>().into();
+        let old_cache = std::mem::replace(&mut self.cached_sinks, next_cache);
+        Ok((removed, old_cache))
     }
 
     /// Removes a specific sink or all sinks.
@@ -107,13 +145,7 @@ impl LoggerEngine {
     /// Returns a [`LoglyError::Sink`] if `sink_id` does not match any
     /// registered sink.
     pub fn remove_sink(&mut self, sink_id: Option<SinkId>) -> LoglyResult<()> {
-        if let Some(sink_id) = sink_id {
-            self.sinks
-                .remove(&sink_id)
-                .ok_or_else(|| LoglyError::Sink(format!("unknown sink id: {sink_id}")))?;
-        } else {
-            self.sinks.clear();
-        }
+        let _ = self.take_sinks(sink_id)?;
         Ok(())
     }
 
@@ -153,6 +185,35 @@ impl LoggerEngine {
         self.sinks.len()
     }
 
+    /// Returns dropped-record count for one sink or summed across all sinks.
+    #[must_use]
+    pub fn dropped_count(&self, sink_id: Option<SinkId>) -> u64 {
+        if let Some(id) = sink_id {
+            self.sinks.get(&id).map_or(0, |s| s.dropped_count())
+        } else {
+            self.sinks.values().map(|s| s.dropped_count()).sum()
+        }
+    }
+
+    /// Delivers one record to an explicit sink snapshot without blocking on
+    /// backpressure waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`LoglyError`] reported by any sink, if any.
+    pub fn deliver_nonblocking(sinks: &[Arc<dyn Sink>], record: &LogRecord) -> LoglyResult<()> {
+        let mut first_error: Option<LoglyError> = None;
+        for sink in sinks {
+            if let Err(error) = sink.handle_nonblocking(record) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Logs a message at the specified level for the given logger name.
     ///
     /// If the logger name is disabled, this is a no-op. Otherwise, a
@@ -185,8 +246,8 @@ impl LoggerEngine {
     /// call [`deliver`](Self::deliver)/[`flush_all`](Self::flush_all) without
     /// holding any engine lock across slow sink I/O.
     #[must_use]
-    pub fn sink_snapshot(&self) -> Vec<Arc<dyn Sink>> {
-        self.sinks.values().cloned().collect()
+    pub fn sink_snapshot(&self) -> Arc<[Arc<dyn Sink>]> {
+        Arc::clone(&self.cached_sinks)
     }
 
     /// Dispatches a pre-built [`LogRecord`] to all registered sinks.

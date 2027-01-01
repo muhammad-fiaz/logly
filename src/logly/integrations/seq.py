@@ -9,16 +9,10 @@ Python standard library.
 Install with::
 
     # Option 1: uv (recommended)
-    uv add logly[seq]
+    uv add logly
 
     # Option 2: pip
-    pip install "logly[seq]"
-
-    # Option 3: uv without extras
-    uv add seq
-
-    # Option 4: pip without extras
-    pip install seq
+    pip install logly
 """
 
 from __future__ import annotations
@@ -26,6 +20,7 @@ from __future__ import annotations
 import datetime
 import json
 import urllib.request
+from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["SeqSink"]
@@ -101,21 +96,28 @@ class SeqSink:
         self._event_template = event_template or {}
         self._timeout = timeout
 
-    def write(self, message: str) -> None:
-        """Send one log entry to Seq.
-
-        Args:
-            message: The formatted log message to send.
-        """
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            canonical_from_priority,
+            level_from_record,
+            priority_from_record,
+            strip_ansi,
+        )
 
         msg = strip_ansi(message.rstrip("\n"))
-        severity = self._detect_severity(msg)
+        if record is not None:
+            level_name = level_from_record(record, msg)
+            severity = _SEVERITY_MAP.get(level_name) or _SEVERITY_MAP.get(
+                canonical_from_priority(priority_from_record(record, level_name)),
+                "Information",
+            )
+        else:
+            severity = self._detect_severity(msg)
         timestamp = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
 
         event: dict[str, Any] = {
             "EventType": severity,
-            "MessageTemplate": msg,
+            "@m": msg,
             "@t": timestamp,
             "@l": severity,
         }
@@ -123,6 +125,18 @@ class SeqSink:
         event.update(self._event_template)
 
         self._send_event(event)
+
+    def write(self, message: str) -> None:
+        """Send one log entry to Seq.
+
+        Args:
+            message: The formatted log message to send.
+        """
+        self._emit(message, record=None)
+
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Send one Logly record to Seq using its real level."""
+        self._emit(message, record=record)
 
     @staticmethod
     def _detect_severity(message: str) -> str:
@@ -144,8 +158,15 @@ class SeqSink:
         Args:
             event: Event payload dictionary.
         """
+        from logly.integrations._utils import (  # noqa: PLC0415
+            json_default,
+            redact_url,
+            report_error,
+            suppress_logly_recursion,
+        )
+
         url = f"{self._server_url}/api/events/raw"
-        payload = json.dumps(event).encode("utf-8")
+        payload = json.dumps(event, default=json_default).encode("utf-8")
 
         headers: dict[str, str] = {
             "Content-Type": "application/json",
@@ -160,12 +181,18 @@ class SeqSink:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=self._timeout
-            ) as response:  # pragma: no cover
+            with (
+                suppress_logly_recursion(),
+                urllib.request.urlopen(
+                    request, timeout=self._timeout
+                ) as response,  # pragma: no cover
+            ):
                 response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            err_msg = str(exc)
+            if self._api_key:
+                err_msg = err_msg.replace(self._api_key, "***")
+            report_error("SeqSink", RuntimeError(f"{redact_url(url)}: {err_msg}"))
 
     def flush(self) -> None:
         """No-op for Seq sink."""

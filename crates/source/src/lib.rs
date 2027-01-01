@@ -366,7 +366,7 @@ pub fn source_context(
     context_lines: u32,
 ) -> Result<Vec<SourceLine>, std::io::Error> {
     let content = std::fs::read_to_string(path)?;
-    let target_idx = (line - 1) as usize;
+    let target_idx = line.saturating_sub(1) as usize;
     let total = content.lines().count();
     let start = target_idx.saturating_sub(context_lines as usize);
     let end = (target_idx + context_lines as usize + 1).min(total);
@@ -1076,4 +1076,15 @@ fn link_format_jetbrains_contains_file_scheme() {
 fn source_context_nonexistent_file() {
     let result = source_context("/nonexistent/path/file.rs", 1, 1);
     assert!(result.is_err());
+}
+
+#[test]
+fn source_context_zero_line_does_not_underflow() {
+    let dir = std::env::temp_dir().join("logly_source_test_zero");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("test.rs");
+    std::fs::write(&file, "line1\nline2\n").unwrap();
+    let lines = source_context(file.to_str().unwrap(), 0, 1).unwrap();
+    assert!(!lines.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -62,9 +62,15 @@ class DiscordHandler:
         if not self.webhook_url:
             return
 
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        from logly.integrations._utils import (  # noqa: PLC0415
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
 
-        payload: dict[str, Any] = {"content": strip_ansi(message.rstrip("\n"))}
+        # Discord webhooks reject messages longer than 2000 characters.
+        content = strip_ansi(message.rstrip("\n"))[:2000]
+        payload: dict[str, Any] = {"content": content}
         if self.username:
             payload["username"] = self.username
         if self.avatar_url:
@@ -78,12 +84,15 @@ class DiscordHandler:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=self.timeout
-            ) as response:  # pragma: no cover
+            with (
+                suppress_logly_recursion(),
+                urllib.request.urlopen(
+                    request, timeout=self.timeout
+                ) as response,  # pragma: no cover
+            ):
                 response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            report_error("DiscordHandler", RuntimeError(type(exc).__name__))
 
     def flush(self) -> None:
         """No-op for Discord handler."""

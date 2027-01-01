@@ -74,3 +74,7 @@ logger.info("Application started")
 logger.warning("High memory usage")
 logger.error("Request failed")
 ```
+
+## Behavior on Failure
+
+Missing `prometheus-client` raises `ImportError` naming `logly[prometheus]`. Re-registering identical metric names on the default Prometheus registry raises `ValueError` from `prometheus_client` unless a separate `registry` is supplied.

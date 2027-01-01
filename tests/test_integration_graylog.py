@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from logly.integrations.graylog import GraylogSink
 
 
 class TestGraylogSinkInit:
@@ -167,3 +170,67 @@ class TestGraylogSinkFlushClose:
 
         sink = GraylogSink()
         sink.close()  # should not raise
+
+
+def test_graylog_sink_closes_socket_on_send_error() -> None:
+    from logly.integrations.graylog import GraylogSink
+
+    fake_sock = MagicMock()
+    fake_sock.sendto.side_effect = OSError("network down")
+    sink = GraylogSink(protocol="udp")
+    sink._socket = fake_sock
+    sink.write("INFO | boom")
+    fake_sock.close.assert_called_once()
+    assert sink._socket is None
+
+
+def test_graylog_udp_chunked_header_has_magic_bytes() -> None:
+    packets: list[bytes] = []
+    fake_sock = MagicMock()
+    fake_sock.sendto.side_effect = lambda data, _addr: packets.append(data)
+
+    sink = GraylogSink(
+        host="127.0.0.1",
+        port=12201,
+        protocol="udp",
+        graylog_version="1.0",
+        chunk_size=64,
+    )
+    sink._socket = fake_sock
+    sink.write("A" * 200)
+
+    assert len(packets) > 1
+    for pkt in packets:
+        assert pkt[:2] == b"\x1e\x0f"
+
+
+def test_graylog_tcp_is_uncompressed_and_null_terminated() -> None:
+    sent: list[bytes] = []
+    fake_sock = MagicMock()
+    fake_sock.sendall.side_effect = sent.append
+
+    sink = GraylogSink(
+        host="127.0.0.1",
+        port=12201,
+        protocol="tcp",
+        graylog_version="1.1",
+    )
+    sink._socket = fake_sock
+    sink.write("hello tcp " * 30)
+
+    assert len(sent) == 1
+    assert sent[0].endswith(b"\x00")
+    parsed = json.loads(sent[0][:-1].decode("utf-8"))
+    assert parsed["version"] == "1.1"
+    assert "hello tcp" in parsed["short_message"]
+
+
+def test_graylog_reports_error_on_stderr(capsys: pytest.CaptureFixture[str]) -> None:
+    fake_sock = MagicMock()
+    fake_sock.sendto.side_effect = OSError("udp send failed")
+
+    sink = GraylogSink(host="127.0.0.1", port=12201, protocol="udp")
+    sink._socket = fake_sock
+    sink.write("boom")
+
+    assert "GraylogSink" in capsys.readouterr().err

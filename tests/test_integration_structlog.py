@@ -113,3 +113,17 @@ class TestLoglyRenderer:
                 renderer("myapp", "info", {"event": "hello", "key": "value"})
                 mock_logger.bind.assert_called_once_with(key="value")
                 mock_logger.bind.return_value.log.assert_called_once_with("INFO", "hello")
+
+
+def test_structlog_processor_uses_fallback_logger_name() -> None:
+    from logly.integrations import structlog as sl_mod
+
+    fake_sl = MagicMock()
+    with (
+        patch.dict(sys.modules, {"structlog": fake_sl}),
+        patch.object(sl_mod, "logger") as mock_logger,
+    ):
+        mock_logger.bind.return_value = mock_logger
+        chain = sl_mod.logly_processor(logger_name="fallback-app")
+        chain[-1](None, "info", {"event": "hello"})
+    mock_logger.bind.assert_called_with(logger_name="fallback-app")

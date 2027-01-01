@@ -75,3 +75,7 @@ logger.add(
 
 logger.info("Telemetry event", event_type="api_call", latency_ms=42)
 ```
+
+## Behavior on Failure
+
+`TelemetrySink` forwards exceptions raised by a custom `emit` callback to `PyObjectSink`, which writes them to stderr without crashing the app. `HttpJsonSink` inherits `HttpHandler` failure handling.

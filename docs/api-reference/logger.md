@@ -163,6 +163,8 @@ sink_id = logger.add("app.log", level="INFO", rotation="daily")
 | `compression` | `str \| object \| None` | `None` | Compression codec (`"gzip"`, `"zip"`); file sinks only |
 | `namer` | `Callable[[str], str \| os.PathLike] \| None` | `None` | Custom rotated-file naming function; file sinks only |
 | `enqueue` | `bool` | `False` | Use queue-based async worker (drained at shutdown) |
+| `enqueue_capacity` | `int` | `1000` | Maximum queued records when `enqueue=True` (must be `>= 1`) |
+| `enqueue_policy` | `Literal["drop_newest", "drop_oldest", "block"]` | `"drop_newest"` | Overflow policy when queue is full; `"block"` avoids blocking on the worker thread or inside a running `asyncio` loop |
 | `colorize` | `bool \| None` | `None` | Enable ANSI color output (`None` auto-detects) |
 | `backtrace` | `bool` | `True` | Accepted for compatibility; use per-message `opt(backtrace=...)` |
 | `diagnose` | `bool` | `False` | Accepted for compatibility; use per-message `opt(diagnose=...)` |
@@ -295,6 +297,22 @@ Disable log emission for a logger name. Matching `log()` calls (including struct
 ```python
 logger.disable("myapp")
 ```
+
+---
+
+### dropped_count(handler_id=None)
+
+Return the number of records dropped due to enqueue overflow.
+
+```python
+total_dropped = logger.dropped_count()
+sink_dropped = logger.dropped_count(sink_id)
+```
+
+**Parameters:**
+- `handler_id` (`int | None`): Optional sink ID. When `None`, returns the total dropped count across active and previously removed sinks on this logger.
+
+**Returns:** `int` - non-negative count of dropped records
 
 ---
 

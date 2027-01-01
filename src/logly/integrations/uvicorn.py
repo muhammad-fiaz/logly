@@ -65,23 +65,16 @@ def setup_uvicorn_logging(
         level: Minimum log level (default ``"INFO"``).
         format: Log format string.
         **kwargs: Additional arguments passed to ``logger.add()``.
-
-    Raises:
-        ImportError: If ``uvicorn`` is not installed.
     """
+    from logly.integrations._utils import ensure_stderr_sink  # noqa: PLC0415
+
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         log = logging.getLogger(name)
         log.handlers = [InterceptHandler()]
         log.setLevel(getattr(logging, level.upper(), logging.INFO))
         log.propagate = False
 
-    # Configure logly with the format
-    logger.add(
-        "stderr",
-        level=level,
-        format=format,
-        **kwargs,
-    )
+    ensure_stderr_sink("uvicorn", logger, level=level, format=format, **kwargs)
 
 
 def get_log_config(level: str = "INFO") -> dict[str, Any]:
@@ -164,6 +157,12 @@ class _UvicornHandler(logging.Handler):
                 level = _resolve_level(record)
             except Exception:
                 level = record.levelname.upper()
-            logger.opt(depth=1).log(level, msg)
+            exc: BaseException | None = None
+            if record.exc_info and record.exc_info[1] is not None:
+                exc = record.exc_info[1]
+            if exc is not None:
+                logger.opt(depth=1, exception=exc).log(level, msg)
+            else:
+                logger.opt(depth=1).log(level, msg)
         except Exception:
             self.handleError(record)

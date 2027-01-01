@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import re
+from typing import Any
 from unittest.mock import MagicMock, patch
+
+import pytest
+
+from logly.integrations.email import EmailHandler
 
 
 class TestEmailHandlerInit:
@@ -132,3 +138,41 @@ class TestEmailHandlerFlushClose:
 
         handler = EmailHandler()
         handler.close()
+
+
+def test_email_sanitizes_subject_prefix_and_reports_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sent_msgs: list[str] = []
+
+    class _FakeSMTP:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def starttls(self) -> None:
+            pass
+
+        def login(self, *args: Any) -> None:
+            pass
+
+        def sendmail(self, _from: str, _to: list[str], raw: str) -> None:
+            sent_msgs.append(raw)
+
+        def quit(self) -> None:
+            pass
+
+    handler = EmailHandler(
+        from_addr="from@example.com",
+        to_addrs=["to@example.com"],
+        subject_prefix="[Logly]\r\nBcc: evil@example.com",
+    )
+    with patch("smtplib.SMTP", _FakeSMTP):
+        handler.write("hello")
+
+    subject_lines = [line for line in sent_msgs[0].splitlines() if line.startswith("Subject:")]
+    assert subject_lines and "Bcc:" in subject_lines[0]
+    assert re.search(r"^Bcc:", sent_msgs[0], re.MULTILINE) is None
+
+    with patch("smtplib.SMTP", side_effect=OSError("smtp down")):
+        handler.write("fail")
+    assert "EmailHandler" in capsys.readouterr().err

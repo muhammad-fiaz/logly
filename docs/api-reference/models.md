@@ -208,6 +208,8 @@ String shorthands like `rotation="daily"` are accepted by `logger.add(...)`, not
 | `retention` | `RetentionPolicy \| dict \| None` | `None` | Retention policy model or dict |
 | `compression` | `CompressionPolicy \| dict \| None` | `None` | Compression policy model or dict |
 | `enqueue` | `bool` | `False` | Queue-based async |
+| `enqueue_capacity` | `int` | `1000` | Maximum queued records when `enqueue=True` (must be `>= 1`) |
+| `enqueue_policy` | `"drop_newest" \| "drop_oldest" \| "block"` | `"drop_newest"` | Overflow policy when the queue is full |
 | `colorize` | `bool \| None` | `None` | ANSI color output |
 | `serialize` | `bool` | `False` | JSON serialization |
 | `pretty_json` | `PrettyJsonConfig \| dict \| None` | `None` | JSON formatting |

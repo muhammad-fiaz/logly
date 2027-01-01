@@ -21,6 +21,7 @@ Install with::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 _IMPORT_MSG = (  # pragma: no cover
@@ -81,15 +82,131 @@ class OTelLogSink:
 
         resource = Resource.create({SERVICE_NAME: service_name})
         self._provider: Any = SDKLoggerProvider(resource=resource)
+        self._attach_exporter(endpoint, protocol)
         self._otel_logger: Any = self._provider.get_logger(service_name)
+        self._logly_close_on_remove = True
+
+    def _attach_exporter(self, endpoint: str, protocol: str) -> None:
+        """Attach an OTLP exporter and batch processor when installed."""
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        exporter: Any = None
+        try:
+            if protocol == "grpc":
+                from opentelemetry.exporter.otlp.proto.grpc.log_exporter import (  # pragma: no cover
+                    OTLPLogExporter as GrpcOTLPLogExporter,
+                )
+
+                exporter = GrpcOTLPLogExporter(endpoint=endpoint)
+            else:
+                target = endpoint.rstrip("/")
+                if not target.endswith("/v1/logs"):
+                    target = f"{target}/v1/logs"
+                try:
+                    from opentelemetry.exporter.otlp.proto.http.log_exporter import (  # pragma: no cover
+                        OTLPLogExporter as HttpOTLPLogExporter,
+                    )
+                except ImportError:
+                    from opentelemetry.exporter.otlp.proto.http._log_exporter import (  # pragma: no cover
+                        OTLPLogExporter as HttpOTLPLogExporter,
+                    )
+
+                exporter = HttpOTLPLogExporter(endpoint=target)
+        except ImportError:
+            return
+        except Exception as exc:
+            report_error("OTelLogSink", exc)
+            return
+
+        if exporter is None or not hasattr(self._provider, "add_log_record_processor"):
+            return
+        try:
+            from opentelemetry.sdk._logs.export import (  # pragma: no cover
+                BatchLogRecordProcessor,
+            )
+
+            self._provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
+        except ImportError:
+            pass
+        except Exception as exc:
+            report_error("OTelLogSink", exc)
+
+    def _emit(self, message: str, record: Mapping[str, Any] | None = None) -> None:
+        from logly.integrations._utils import (  # noqa: PLC0415
+            level_from_record,
+            priority_from_record,
+            report_error,
+            strip_ansi,
+            suppress_logly_recursion,
+        )
+
+        clean = strip_ansi(message.rstrip("\n"))
+        attributes: dict[str, Any] = {}
+        if record is not None:
+            level_name = level_from_record(record, clean)
+            severity = self._severity_for_level(
+                level_name, priority_from_record(record, level_name)
+            )
+            extra = record.get("extra")
+            if isinstance(extra, Mapping):
+                attributes.update({str(k): str(v) for k, v in extra.items()})
+            exc_text = record.get("exception")
+            if exc_text:
+                attributes["exception.message"] = str(exc_text)
+        else:
+            severity = self._resolve_severity(clean)
+        try:
+            with suppress_logly_recursion():
+                if attributes:
+                    self._otel_logger.emit(
+                        severity_number=severity, body=clean, attributes=attributes
+                    )
+                else:
+                    self._otel_logger.emit(severity_number=severity, body=clean)
+        except Exception as exc:
+            report_error("OTelLogSink", exc)
 
     def write(self, message: str) -> None:
         """Forward one rendered message to the OTel logger."""
-        from logly.integrations._utils import strip_ansi  # noqa: PLC0415
+        self._emit(message, record=None)
 
-        clean = strip_ansi(message.rstrip("\n"))
-        severity = self._resolve_severity(clean)
-        self._otel_logger.emit(severity_number=severity, body=clean)
+    def write_record(self, message: str, record: Mapping[str, Any]) -> None:
+        """Forward one Logly record to the OTel logger using its real level."""
+        self._emit(message, record=record)
+
+    @staticmethod
+    def _severity_for_level(level_name: str, priority: int) -> int:
+        from logly.integrations._utils import canonical_from_priority  # noqa: PLC0415
+
+        try:
+            from opentelemetry._logs import SeverityNumber  # pragma: no cover
+        except (ImportError, AttributeError):
+            return 9
+
+        bucket = {
+            "TRACE": "TRACE",
+            "DEBUG": "DEBUG",
+            "INFO": "INFO",
+            "NOTICE": "INFO",
+            "SUCCESS": "INFO",
+            "AUDIT": "INFO",
+            "WARNING": "WARNING",
+            "ERROR": "ERROR",
+            "FAIL": "ERROR",
+            "CRITICAL": "CRITICAL",
+            "FATAL": "CRITICAL",
+        }.get(level_name) or canonical_from_priority(priority)
+        if bucket == "CRITICAL":
+            return SeverityNumber.FATAL.value
+        if bucket == "ERROR":
+            return SeverityNumber.ERROR.value
+        if bucket == "WARNING":
+            return SeverityNumber.WARN.value
+        if bucket == "TRACE":
+            return SeverityNumber.TRACE.value
+        if bucket == "DEBUG":
+            return SeverityNumber.DEBUG.value
+        return SeverityNumber.INFO.value
 
     @staticmethod
     def _resolve_severity(message: str) -> int:
@@ -132,8 +249,18 @@ class OTelLogSink:
 
     def flush(self) -> None:
         """Flush the OTel log provider."""
-        self._provider.force_flush()  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._provider.force_flush()  # pragma: no cover
+        except Exception as exc:
+            report_error("OTelLogSink", exc)
 
     def close(self) -> None:
         """Shut down the OTel log provider."""
-        self._provider.shutdown()  # pragma: no cover
+        from logly.integrations._utils import report_error  # noqa: PLC0415
+
+        try:
+            self._provider.shutdown()  # pragma: no cover
+        except Exception as exc:
+            report_error("OTelLogSink", exc)

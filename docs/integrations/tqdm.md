@@ -84,3 +84,7 @@ logger.success("Processing complete")
 - Uses `tqdm.write()` to safely output log messages without breaking progress bar display
 - Integrates cleanly with tqdm progress bars without interfering with their display
 - Supports `colorize=True` for colorized log output
+
+## Behavior on Failure
+
+Missing `tqdm` raises `ImportError` naming `logly[tqdm]`. Exceptions from `tqdm.write()` are caught by `PyObjectSink` and reported to stderr.
