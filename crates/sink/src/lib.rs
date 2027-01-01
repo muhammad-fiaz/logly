@@ -58,6 +58,21 @@ pub trait Sink: Send + Sync {
     /// Returns an error when writing or formatting fails.
     fn handle(&self, record: &LogRecord) -> LoglyResult<()>;
 
+    /// Handles a batch of accepted log records in order.
+    ///
+    /// Override this when acquiring a shared resource (such as the Python GIL)
+    /// once per batch avoids per-record synchronization overhead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing or formatting fails.
+    fn handle_batch(&self, records: &[LogRecord]) -> LoglyResult<()> {
+        for record in records {
+            self.handle(record)?;
+        }
+        Ok(())
+    }
+
     /// Flushes buffered data.
     ///
     /// Override this if the sink buffers writes (e.g., file or network sinks).
@@ -537,11 +552,12 @@ impl EnqueueSink {
     #[must_use]
     pub fn new(inner: Arc<dyn Sink>) -> Self {
         let inner_clone = Arc::clone(&inner);
-        let worker = concurrency::BackgroundWorker::new(
+        let worker = concurrency::BackgroundWorker::new_batched(
             1000,
             concurrency::Backpressure::DropNewest,
-            move |record: LogRecord| {
-                let _ = inner_clone.handle(&record);
+            64,
+            move |batch: &mut Vec<LogRecord>| {
+                let _ = inner_clone.handle_batch(batch);
             },
         );
         Self { inner, worker }

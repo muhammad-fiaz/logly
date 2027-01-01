@@ -38,6 +38,7 @@
 #![warn(clippy::pedantic)]
 
 use error::{LoglyError, LoglyResult};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -100,7 +101,8 @@ impl<T> ChannelSender<T> {
 pub struct BackgroundWorker<T: Send + 'static> {
     sender: Option<ChannelSender<T>>,
     handle: Option<JoinHandle<()>>,
-    pending: Arc<Mutex<usize>>,
+    pending: Arc<AtomicUsize>,
+    wait_mu: Arc<Mutex<()>>,
     pending_changed: Arc<Condvar>,
     worker_thread_id: Arc<OnceLock<thread::ThreadId>>,
 }
@@ -125,10 +127,38 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     where
         F: Fn(T) + Send + 'static,
     {
-        let pending = Arc::new(Mutex::new(0usize));
+        Self::new_batched(capacity, backpressure, 1, move |batch| {
+            for item in batch.drain(..) {
+                callback(item);
+            }
+        })
+    }
+
+    /// Creates a background worker that drains up to `max_batch` ready
+    /// messages at a time before invoking `callback`.
+    ///
+    /// The worker blocks for the first message, then collects any messages
+    /// already queued via non-blocking `try_recv()` up to `max_batch`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the background thread cannot be spawned.
+    pub fn new_batched<F>(
+        capacity: usize,
+        backpressure: Backpressure,
+        max_batch: usize,
+        callback: F,
+    ) -> Self
+    where
+        F: Fn(&mut Vec<T>) + Send + 'static,
+    {
+        let max_batch = max_batch.max(1);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let wait_mu = Arc::new(Mutex::new(()));
         let pending_changed = Arc::new(Condvar::new());
         let worker_thread_id = Arc::new(OnceLock::new());
         let pending_clone = Arc::clone(&pending);
+        let wait_mu_clone = Arc::clone(&wait_mu);
         let pending_changed_clone = Arc::clone(&pending_changed);
         let worker_id_clone = Arc::clone(&worker_thread_id);
 
@@ -149,13 +179,21 @@ impl<T: Send + 'static> BackgroundWorker<T> {
 
         let handle = thread::spawn(move || {
             let _ = worker_id_clone.set(thread::current().id());
-            Self::worker_loop(receiver, callback, pending_clone, pending_changed_clone);
+            Self::worker_loop(
+                receiver,
+                max_batch,
+                callback,
+                pending_clone,
+                wait_mu_clone,
+                pending_changed_clone,
+            );
         });
 
         Self {
             sender: Some(channel_sender),
             handle: Some(handle),
             pending,
+            wait_mu,
             pending_changed,
             worker_thread_id,
         }
@@ -181,14 +219,13 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         if let Some(sender) = &self.sender {
             // Reserve the work item before sending it. The worker may receive
             // and finish it immediately on another thread.
-            if let Ok(mut count) = self.pending.lock() {
-                *count += 1;
-            }
+            self.pending.fetch_add(1, Ordering::AcqRel);
             if sender.try_send(message) {
                 Ok(())
             } else {
-                if let Ok(mut count) = self.pending.lock() {
-                    *count = count.saturating_sub(1);
+                if self.pending.fetch_sub(1, Ordering::AcqRel) == 1
+                    && let Ok(_guard) = self.wait_mu.lock()
+                {
                     self.pending_changed.notify_all();
                 }
                 Err(LoglyError::Concurrency(
@@ -208,7 +245,7 @@ impl<T: Send + 'static> BackgroundWorker<T> {
     /// callback completes.
     #[must_use]
     pub fn pending_count(&self) -> usize {
-        self.pending.lock().map_or(0, |c| *c)
+        self.pending.load(Ordering::Acquire)
     }
 
     /// Waits until all accepted messages have been processed.
@@ -219,12 +256,15 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         if self.worker_thread_id.get() == Some(&thread::current().id()) {
             return;
         }
-        let Ok(mut pending) = self.pending.lock() else {
+        if self.pending.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let Ok(mut guard) = self.wait_mu.lock() else {
             return;
         };
-        while *pending != 0 {
-            pending = match self.pending_changed.wait(pending) {
-                Ok(guard) => guard,
+        while self.pending.load(Ordering::Acquire) != 0 {
+            guard = match self.pending_changed.wait(guard) {
+                Ok(next) => next,
                 Err(_) => return,
             };
         }
@@ -248,39 +288,54 @@ impl<T: Send + 'static> BackgroundWorker<T> {
         Ok(())
     }
 
-    // `Receiver` is moved into the spawned thread; `Arc` is cloned inside the loop.
+    // `Receiver` is moved into the spawned thread; `Arc` is shared across the loop.
     // Clippy cannot see across the thread boundary, so this is a justified suppression.
     #[allow(clippy::needless_pass_by_value)]
     fn worker_loop<F>(
         receiver: Receiver<T>,
+        max_batch: usize,
         callback: F,
-        pending: Arc<Mutex<usize>>,
+        pending: Arc<AtomicUsize>,
+        wait_mu: Arc<Mutex<()>>,
         pending_changed: Arc<Condvar>,
     ) where
-        F: Fn(T),
+        F: Fn(&mut Vec<T>),
     {
-        struct PendingGuard<'a> {
-            pending: &'a Mutex<usize>,
+        struct BatchPendingGuard<'a> {
+            count: usize,
+            pending: &'a AtomicUsize,
+            wait_mu: &'a Mutex<()>,
             pending_changed: &'a Condvar,
         }
 
-        impl Drop for PendingGuard<'_> {
+        impl Drop for BatchPendingGuard<'_> {
             fn drop(&mut self) {
-                if let Ok(mut count) = self.pending.lock() {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
-                        self.pending_changed.notify_all();
-                    }
+                if self.pending.fetch_sub(self.count, Ordering::AcqRel) == self.count
+                    && let Ok(_guard) = self.wait_mu.lock()
+                {
+                    self.pending_changed.notify_all();
                 }
             }
         }
 
-        while let Ok(message) = receiver.recv() {
-            let _guard = PendingGuard {
+        let mut batch = Vec::with_capacity(max_batch);
+        while let Ok(first) = receiver.recv() {
+            batch.push(first);
+            while batch.len() < max_batch {
+                match receiver.try_recv() {
+                    Ok(next) => batch.push(next),
+                    Err(_) => break,
+                }
+            }
+            let guard = BatchPendingGuard {
+                count: batch.len(),
                 pending: &pending,
+                wait_mu: &wait_mu,
                 pending_changed: &pending_changed,
             };
-            callback(message);
+            callback(&mut batch);
+            batch.clear();
+            drop(guard);
         }
     }
 }
@@ -522,5 +577,26 @@ mod tests {
         worker.send(true).unwrap();
         worker.wait_empty();
         let _ = worker.shutdown();
+    }
+
+    #[test]
+    fn batched_worker_preserves_order_and_drains_completely() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
+        let worker = BackgroundWorker::new_batched(
+            128,
+            Backpressure::Block,
+            16,
+            move |batch: &mut Vec<usize>| {
+                seen_clone.lock().unwrap().extend(batch.iter().copied());
+            },
+        );
+        for i in 0..100 {
+            worker.send(i).unwrap();
+        }
+        worker.wait_empty();
+        assert_eq!(worker.pending_count(), 0);
+        assert_eq!(*seen.lock().unwrap(), (0..100).collect::<Vec<_>>());
+        worker.shutdown().unwrap();
     }
 }

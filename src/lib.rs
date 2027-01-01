@@ -345,6 +345,56 @@ impl sink::Sink for PyObjectSink {
         })
     }
 
+    fn handle_batch(&self, records: &[record::LogRecord]) -> Result<(), LoglyError> {
+        Python::attach(|py| {
+            let write_obj = if !self.has_write_record && !self.is_callable {
+                self.write_method
+                    .as_ref()
+                    .and_then(|slot| slot.clone_ref(py))
+            } else {
+                None
+            };
+            let sink_obj = if self.has_write_record || self.is_callable {
+                self.sink.clone_ref(py)
+            } else {
+                None
+            };
+            for record in records {
+                if !self.filter.accept(record) {
+                    continue;
+                }
+                let mut line = self.formatter.format_styled(record, self.colorize)?;
+                if !line.ends_with('\n') {
+                    line.push('\n');
+                }
+                if self.has_write_record {
+                    let Some(ref py_sink_obj) = sink_obj else {
+                        return Ok(());
+                    };
+                    let record_dict = record_to_py_dict(py, record);
+                    if let Err(error) = py_sink_obj
+                        .bind(py)
+                        .call_method1("write_record", (line, record_dict))
+                    {
+                        eprintln!("logly: python sink raised {error}");
+                    }
+                } else if self.is_callable {
+                    let Some(ref py_sink_obj) = sink_obj else {
+                        return Ok(());
+                    };
+                    if let Err(error) = py_sink_obj.bind(py).call1((line,)) {
+                        eprintln!("logly: python sink raised {error}");
+                    }
+                } else if let Some(ref w) = write_obj
+                    && let Err(error) = w.bind(py).call1((line,))
+                {
+                    eprintln!("logly: python sink raised {error}");
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn flush(&self) -> Result<(), LoglyError> {
         Python::attach(|py| {
             let Some(py_sink_obj) = self.sink.clone_ref(py) else {
