@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.5,<2.0"]
+requires = ["maturin>=1.14.1,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -8,7 +8,8 @@ description = "A Rust-powered, high-performance logging library for Python with 
 authors = [
   { name = "muhammad-fiaz", email = "contact@muhammadfiaz.com" },
 ]
-license = { file = "LICENSE", content-type="text/plain" }
+license = "MIT"
+license-files = ["LICENSE"]
 readme = { file = "README.md", content-type = "text/markdown" }
 dynamic = ["version"]
 requires-python = ">=3.10"
@@ -18,7 +19,6 @@ classifiers = [
     "Topic :: System :: Logging",
     "Intended Audience :: Developers",
     "Natural Language :: English",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
@@ -31,7 +31,6 @@ classifiers = [
     "Programming Language :: Python :: 3.16",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: Implementation :: CPython",
-    "Programming Language :: Python :: Implementation :: PyPy",
 ]
 dependencies = [
     "typing_extensions>=4.0; python_version < '3.11'",
@@ -56,6 +55,12 @@ hooks = [
 ]
 typing = [
     "basedpyright>=1.39.8",
+]
+bench = [
+    "pyperf>=2.8",
+    "loguru>=0.7",
+    "structlog>=24.0",
+    "picologging>=0.9; python_version < '3.13'",
 ]
 
 [project.optional-dependencies]
@@ -189,8 +194,7 @@ all = [
 [tool.maturin]
 python-source = "src"
 module-name = "logly._logly"
-binding = "pyo3"
-features = ["pyo3/extension-module"]
+bindings = "pyo3"
 
 [tool.mypy]
 check_untyped_defs = true
