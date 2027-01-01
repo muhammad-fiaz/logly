@@ -303,7 +303,7 @@ jobs:
               set -e
               python -c 'import sys, struct, platform; print(sys.version, struct.calcsize(\"P\")*8, platform.machine())'
               python -m pip install --no-index --find-links=wheelhouse dist/*.whl pytest typing_extensions
-              python -m pytest --no-cov
+              python -m pytest -o addopts=''
             "
 
   testing-abi3t:

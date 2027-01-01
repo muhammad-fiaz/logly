@@ -348,15 +348,23 @@ jobs:
           target: i686-unknown-linux-gnu
           container: off
           args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility manylinux_2_28
+      - name: Download typing_extensions for Python 3.10 smoke test
+        if: matrix.python.version == '3.10' && matrix.arch == 'x86'
+        run: |
+          mkdir -p wheelhouse
+          "${{ steps.x86-py.outputs.python-path }}" -m pip download --only-binary=:all: -d wheelhouse typing_extensions
       - name: Smoke test wheel
         run: |
           docker run --rm --network host --platform "${{ matrix.platform }}" \
             -v "$PWD/dist:/dist:ro" \
+            -v "$PWD:/work:ro" -w /work \
             "${{ matrix.container }}" \
             bash -c "
               set -e
               PY=/opt/python/${{ matrix.python.flat }}/bin/python
-              if [ "${{ matrix.python.version }}" = "3.10" ]; then
+              if [ \"${{ matrix.python.version }}\" = \"3.10\" ] && [ -d wheelhouse ]; then
+                \$PY -m pip install --no-index --find-links=wheelhouse /dist/*.whl typing_extensions
+              elif [ \"${{ matrix.python.version }}\" = \"3.10\" ]; then
                 \$PY -m pip install --no-cache-dir /dist/*.whl
               else
                 \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
@@ -523,11 +531,7 @@ jobs:
             bash -c "
               set -e
               PY=/opt/python/${{ matrix.python.flat }}/bin/python
-              if [ "${{ matrix.python.version }}" = "3.10" ]; then
-                \$PY -m pip install --no-cache-dir /dist/*.whl
-              else
-                \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
-              fi
+              \$PY -m pip install --no-cache-dir --no-deps /dist/*.whl
               \$PY -c 'import logly; logly.logger.info(\"smoke ok\"); print(\"OK:\", logly.__version__)'
             "
       - name: Upload wheel
