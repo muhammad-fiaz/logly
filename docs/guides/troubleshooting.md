@@ -260,3 +260,34 @@ print(f"Context: {logger._context}")
 # Check level
 print(f"Level: {logger._level}")
 ```
+
+## Known limitations
+
+- **Fixed `enqueue=True` queue capacity (`DropNewest`):** `EnqueueSink` uses a
+  bounded 1,000-record channel with drop-newest backpressure. If producers
+  outpace the worker thread, new records are dropped and reported as a
+  `LoglyError::Concurrency` error rather than blocking the caller. Lower-level
+  Rust `concurrency::Backpressure::Grow` uses an unbounded `mpsc::channel()`
+  and is opt-in only.
+- **Process `fork()` behavior:** POSIX `fork()` does not replicate live
+  background `enqueue=True` worker threads into child processes. Child
+  processes should create or reconfigure their own sinks after forking.
+- **Non-CPython runtimes (`PyPy 3.11`, `GraalPy 25.4`):** Tracing garbage
+  collectors on PyPy and GraalPy do not traverse CPython `tp_traverse`/
+  `tp_clear` hooks inside Rust allocations. Logly keeps strong references in
+  Python (`Logger._sink_configs`) and stores `weakref.ref` inside Rust `PySlot`
+  on those runtimes so cycles are collected without calling `remove()`.
+  Non-weakrefable targets (such as built-in C callables) keep a strong handle.
+- **Filtered-out and exception formatting overhead:** Because `Logger.info()`
+  remains a pure-Python wrapper (preserving introspection and subclassing),
+  pure C `METH_FASTCALL` loggers have lower call-frame overhead on
+  filtered-out calls. Exception tracebacks use Python's
+  `traceback.format_exception()`. See [Comparison](../comparison.md).
+- **`musllinux` on `s390x`:** Cross-building `musllinux_1_2_s390x` under QEMU
+  with the Alpine edge toolchain is slow and may exceed a 60-minute CI timeout;
+  `manylinux_2_28_s390x` wheels and the source distribution (`sdist`) are
+  published alongside it.
+- **Signal safety:** Python signal handlers should avoid heavy I/O or calling
+  `complete()`/`remove()` on loggers whose locks may already be held on the
+  interrupted thread.
+
