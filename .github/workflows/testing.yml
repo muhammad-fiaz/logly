@@ -275,26 +275,30 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python.version }}
+          allow-prereleases: true
+      - name: Install Rust x86 target
+        run: rustup target add i686-unknown-linux-gnu
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
-      - name: Build wheel for i686 manylinux
+      - name: Build wheel for i686 Linux
         uses: PyO3/maturin-action@v1
         with:
           target: i686-unknown-linux-gnu
-          manylinux: 2_28
-          sccache: "true"
-          args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
+          container: off
+          args: --release --out dist --zig --find-interpreter --compatibility off
       - name: Run pytest in linux/386 container
         run: |
           docker run --rm --platform linux/386 \
             -v "$PWD:/work" -w /work \
-            "quay.io/pypa/manylinux_2_28_i686" \
+            "python:${{ matrix.python.version }}-slim" \
             bash -c "
               set -e
-              PY=/opt/python/${{ matrix.python.flat }}/bin/python
-              \$PY -c 'import sys, struct, platform; print(sys.version, struct.calcsize(\"P\")*8, platform.machine())'
-              \$PY -m pip install --no-cache-dir dist/*.whl pytest pytest-cov
-              \$PY -m pytest --no-cov
+              python -c 'import sys, struct, platform; print(sys.version, struct.calcsize(\"P\")*8, platform.machine())'
+              python -m pip install --no-cache-dir dist/*.whl pytest pytest-cov
+              python -m pytest --no-cov
             "
 
   testing-abi3t:
@@ -417,7 +421,12 @@ jobs:
           uv run --no-sync python -c "import sys, platform; print(sys.implementation.name, sys.executable, sys.version, platform.machine())"
           uv sync --no-dev --python "$UV_PYTHON"
           uv pip install --python "$UV_PYTHON" maturin pytest pytest-cov
-          uv run --no-sync maturin develop --release
+          if [[ "${{ matrix.python-version }}" == graalpy* ]]; then
+            uv run --no-sync maturin build --release --out dist -i "$UV_PYTHON"
+            uv pip install --python "$UV_PYTHON" --force-reinstall dist/*.whl
+          else
+            uv run --no-sync maturin develop --release
+          fi
       - name: Verify free-threaded GIL disabled
         if: endsWith(matrix.python-version, 't')
         env:

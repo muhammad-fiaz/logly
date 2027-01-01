@@ -326,7 +326,7 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.target }}
+          container: ${{ matrix.container }}
           manylinux: ${{ matrix.manylinux }}
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
           sccache: "true"
@@ -456,7 +456,7 @@ jobs:
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.target }}
+          container: ${{ matrix.container }}
           manylinux: musllinux_1_2
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
           sccache: "true"
