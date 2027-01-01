@@ -22,6 +22,7 @@ import concurrent.futures
 import datetime
 import inspect
 import io
+import linecache
 import logging
 import os
 import re
@@ -153,6 +154,48 @@ def _wrap_for_native(obj: object, boxes: list[object]) -> object:
         wrapped: object = _RefBox(obj) if callable(obj) else _StreamBox(obj)
         boxes.append(wrapped)
         return wrapped
+
+
+_EXC_GROUP_CLS: object = getattr(__import__("builtins"), "BaseExceptionGroup", None)
+_BASE_EXC_GROUP: tuple[type[BaseException], ...] = (
+    (SyntaxError, _EXC_GROUP_CLS)
+    if isinstance(_EXC_GROUP_CLS, type) and issubclass(_EXC_GROUP_CLS, BaseException)
+    else (SyntaxError,)
+)
+
+
+def _format_exception_fast(exc: BaseException) -> str:
+    """Format simple tracebacks without TracebackException/AST caret scanning."""
+    if (
+        exc.__cause__ is not None
+        or (exc.__context__ is not None and not exc.__suppress_context__)
+        or getattr(exc, "__notes__", None)
+        or isinstance(exc, _BASE_EXC_GROUP)
+    ):
+        return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    out: list[str] = []
+    tb = exc.__traceback__
+    if tb is not None:
+        out.append("Traceback (most recent call last):\n")
+        while tb is not None:
+            frame = tb.tb_frame
+            code = frame.f_code
+            filename = code.co_filename
+            lineno = tb.tb_lineno
+            out.append(f'  File "{filename}", line {lineno}, in {code.co_name}\n')
+            line = linecache.getline(filename, lineno, frame.f_globals)
+            if line:
+                stripped = line.strip()
+                if stripped:
+                    out.append(f"    {stripped}\n")
+            tb = tb.tb_next
+    exc_type = type(exc)
+    mod = exc_type.__module__
+    qname = exc_type.__qualname__
+    prefix = qname if mod in ("builtins", "__main__") else f"{mod}.{qname}"
+    msg = str(exc)
+    out.append(f"{prefix}: {msg}\n" if msg else f"{prefix}\n")
+    return "".join(out)
 
 
 def _drain_enqueue_loggers() -> None:
@@ -1937,9 +1980,7 @@ class Logger:
             if isinstance(exc_opt, BaseException):
                 need_tb = opts.backtrace or bool(self._patchers) or opts.record
                 if need_tb:
-                    tb_text = "".join(
-                        traceback.format_exception(type(exc_opt), exc_opt, exc_opt.__traceback__)
-                    )
+                    tb_text = _format_exception_fast(exc_opt)
                     if self._patchers or opts.record:
                         exc_tuple = (type(exc_opt), exc_opt, tb_text)
                     exc_text = tb_text if opts.backtrace else format_exception_text(exc_opt, False)
