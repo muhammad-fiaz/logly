@@ -424,12 +424,20 @@ impl FileSink {
         **guard = Some(f);
 
         let mut artifact = rotated;
-        if self.compression != compress::CompressionCodec::None
-            && let Ok(compressed) = compress::compress_file(&artifact, &self.compression)
-            && compressed != artifact
-        {
-            let _ = std::fs::remove_file(&artifact);
-            artifact = compressed;
+        if self.compression != compress::CompressionCodec::None {
+            match compress::compress_file(&artifact, &self.compression) {
+                Ok(compressed) if compressed != artifact => {
+                    let _ = std::fs::remove_file(&artifact);
+                    artifact = compressed;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!(
+                        "logly: failed to compress rotated file {}: {error}",
+                        artifact.display()
+                    );
+                }
+            }
         }
 
         let keep_count = self.retention.count;
