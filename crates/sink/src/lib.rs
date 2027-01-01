@@ -296,6 +296,67 @@ impl FileSink {
         self
     }
 
+    /// Evaluates whether the sink should rotate after writing `line_bytes`.
+    fn should_rotate(&self, current_size: u64, line_bytes: usize) -> LoglyResult<bool> {
+        let mut rotate = match &self.rotation {
+            rotate::RotationPolicy::Never => false,
+            rotate::RotationPolicy::SizeBytes(max_bytes) => {
+                current_size.saturating_add(line_bytes as u64) > *max_bytes
+            }
+            policy => matches!(
+                rotate::check_rotation(&self.path, policy, line_bytes)?,
+                rotate::RotationAction::RotateTo(_)
+            ),
+        };
+        if !rotate && let Some(check) = &self.rotation_check {
+            rotate = check(&self.path, current_size)?;
+        }
+        Ok(rotate)
+    }
+
+    fn resolve_rotated_path(&self, default_rotated: PathBuf) -> PathBuf {
+        let Some(namer) = &self.namer else {
+            return default_rotated;
+        };
+        let is_valid_dest = |candidate: &Path| {
+            if candidate.as_os_str().is_empty() || candidate.exists() {
+                return false;
+            }
+            let compressed_collision = compress::CompressionCodec::extension(&self.compression)
+                .is_some_and(|ext| {
+                    let sibling = if let Some(cur) = candidate.extension().filter(|e| !e.is_empty())
+                    {
+                        candidate.with_extension(format!("{}.{}", cur.to_string_lossy(), ext))
+                    } else {
+                        let mut os = candidate.as_os_str().to_owned();
+                        os.push(".");
+                        os.push(ext);
+                        PathBuf::from(os)
+                    };
+                    sibling.exists()
+                });
+            !compressed_collision
+        };
+
+        let first = namer(&default_rotated);
+        if is_valid_dest(&first) {
+            return first;
+        }
+        for idx in 1..=64_u32 {
+            let mut os = default_rotated.as_os_str().to_owned();
+            os.push(format!(".{idx}"));
+            let next = namer(&PathBuf::from(os));
+            if next == first {
+                // Constant/non-varying namer: fall back immediately.
+                break;
+            }
+            if is_valid_dest(&next) {
+                return next;
+            }
+        }
+        default_rotated
+    }
+
     /// Renames the current file, reopens the sink, and applies compression
     /// and retention to the rotated artifact.
     ///
@@ -318,55 +379,7 @@ impl FileSink {
         // falls back to the default so existing files are never
         // overwritten.
         let default_rotated = rotate::generate_rotated_path_reserving(&self.path, &reserved);
-        let rotated = match &self.namer {
-            Some(namer) => {
-                let is_valid_dest = |candidate: &Path| {
-                    if candidate.as_os_str().is_empty() || candidate.exists() {
-                        return false;
-                    }
-                    let compressed_collision = compress::CompressionCodec::extension(
-                        &self.compression,
-                    )
-                    .is_some_and(|ext| {
-                        let sibling = if let Some(cur) =
-                            candidate.extension().filter(|e| !e.is_empty())
-                        {
-                            candidate.with_extension(format!("{}.{}", cur.to_string_lossy(), ext))
-                        } else {
-                            let mut os = candidate.as_os_str().to_owned();
-                            os.push(".");
-                            os.push(ext);
-                            PathBuf::from(os)
-                        };
-                        sibling.exists()
-                    });
-                    !compressed_collision
-                };
-
-                let first = namer(&default_rotated);
-                if is_valid_dest(&first) {
-                    first
-                } else {
-                    let mut chosen = None;
-                    for idx in 1..=64_u32 {
-                        let mut os = default_rotated.as_os_str().to_owned();
-                        os.push(format!(".{idx}"));
-                        let numbered_default = PathBuf::from(os);
-                        let next = namer(&numbered_default);
-                        if next == first {
-                            // Constant/non-varying namer: fall back immediately.
-                            break;
-                        }
-                        if is_valid_dest(&next) {
-                            chosen = Some(next);
-                            break;
-                        }
-                    }
-                    chosen.unwrap_or(default_rotated)
-                }
-            }
-            None => default_rotated,
-        };
+        let rotated = self.resolve_rotated_path(default_rotated);
         if self.path.exists() {
             if let Some(parent) = rotated.parent()
                 && !parent.as_os_str().is_empty()
@@ -476,30 +489,10 @@ impl Sink for FileSink {
                 .store(current_size, std::sync::atomic::Ordering::Relaxed);
         }
 
-        // Check rotation after writing. For size-based rotation, compare the
-        // tracked file size directly to avoid two path-lookup syscalls and a
-        // discarded path allocation on every single log line. A custom
-        // condition is consulted only when the configured policy does not
-        // trigger; its errors propagate like rotation I/O errors so
-        // misbehaving conditions are observable instead of silently disabling
-        // rotation.
-        let mut should_rotate = match &self.rotation {
-            rotate::RotationPolicy::Never => false,
-            rotate::RotationPolicy::SizeBytes(max_bytes) => {
-                current_size.saturating_add(line_bytes as u64) > *max_bytes
-            }
-            policy => matches!(
-                rotate::check_rotation(&self.path, policy, line_bytes)?,
-                rotate::RotationAction::RotateTo(_)
-            ),
-        };
-        if !should_rotate && let Some(check) = &self.rotation_check {
-            let size = current_size;
-            if check(&self.path, size)? {
-                should_rotate = true;
-            }
-        }
-        if should_rotate {
+        // Check rotation after writing. Size-based rotation compares the
+        // tracked file size directly to avoid path-lookup syscalls and a
+        // discarded path allocation on every write.
+        if self.should_rotate(current_size, line_bytes)? {
             self.rotate(&mut guard)?;
         }
 
