@@ -602,6 +602,44 @@ class Logger:
             sink_configs if sink_configs is not None else {}
         )
         self._level_sink_ids: set[int] = set()
+        self._min_level_ref: list[int | None] = [self._native.min_level()]
+        self._needs_caller_ref: list[bool] = [True]
+        self._needs_thread_ref: list[bool] = [True]
+        self._refresh_sink_flags()
+
+    def _refresh_sink_flags(self) -> None:
+        self._min_level_ref[0] = self._native.min_level()
+        if not self._sink_configs:
+            self._needs_caller_ref[0] = False
+            self._needs_thread_ref[0] = False
+            return
+        needs_caller = False
+        needs_thread = False
+        for _sink, cfg in self._sink_configs.values():
+            if (
+                cfg.get("serialize")
+                or cfg.get("patch") is not None
+                or callable(cfg.get("filter"))
+                or callable(cfg.get("format"))
+                or getattr(_sink, "_logly_captures_level", False)
+                or hasattr(_sink, "write_record")
+            ):
+                needs_caller = True
+                needs_thread = True
+                break
+            fmt = cfg.get("format")
+            if fmt is None:
+                # Default format does not contain {file}/{line}/{function}/{module}/{thread}
+                continue
+            if isinstance(fmt, str):
+                if "{file" in fmt or "{line" in fmt or "{function" in fmt or "{module" in fmt:
+                    needs_caller = True
+                if "{thread" in fmt:
+                    needs_thread = True
+                if needs_caller and needs_thread:
+                    break
+        self._needs_caller_ref[0] = needs_caller
+        self._needs_thread_ref[0] = needs_thread
 
     def add(
         self,
@@ -954,6 +992,7 @@ class Logger:
                 "opener": opener,
             },
         )
+        self._refresh_sink_flags()
 
         return sink_id
 
@@ -1008,6 +1047,7 @@ class Logger:
                 meta = self._async_sinks.pop(handler_id, None)
                 if meta is not None:
                     removed_async.append(meta)
+            self._refresh_sink_flags()
         for removed_sink in removed_sinks:
             if getattr(removed_sink, "_logly_close_on_remove", False):
                 flush_fn = getattr(removed_sink, "flush", None)
@@ -1614,7 +1654,7 @@ class Logger:
             cached_no = _BUILTIN_LEVEL_PRIORITY.get(level_name)
             level_no = cached_no if cached_no is not None else inspect_level(level_name)[1]
         opts = self._options
-        min_level = self._native.min_level()
+        min_level = self._min_level_ref[0]
         if min_level is None:
             if not opts.record:
                 return None
@@ -1669,12 +1709,17 @@ class Logger:
 
                 if args or effective_kwargs:
                     try:
-                        rendered = render_message(
-                            message_str,
-                            args if args else None,
-                            effective_kwargs if effective_kwargs else None,
-                            lazy=opts.lazy,
-                        )
+                        if opts.lazy:
+                            rendered = render_message(
+                                message_str,
+                                args if args else None,
+                                effective_kwargs if effective_kwargs else None,
+                                lazy=True,
+                            )
+                        elif effective_kwargs:
+                            rendered = message_str.format(*args, **effective_kwargs)
+                        else:
+                            rendered = message_str.format(*args)
                     except UnicodeEncodeError:
                         sanitized_msg = message_str.encode("utf-8", "replace").decode("utf-8")
                         resolved_args = (
@@ -1744,7 +1789,7 @@ class Logger:
         func_val: str | None = None
         module_val: str | None = None
 
-        if opts.capture:
+        if opts.capture and (self._needs_caller_ref[0] or self._patchers or opts.record):
             cap_frame: types.FrameType | None = None
             try:
                 cap_frame = sys._getframe(1)
@@ -1766,7 +1811,11 @@ class Logger:
 
         # Capture thread/process identity once and reuse for both the
         # returned record dict and the native dispatch below.
-        thread_name = threading.current_thread().name
+        thread_name = (
+            threading.current_thread().name
+            if (self._needs_thread_ref[0] or self._patchers or opts.record)
+            else None
+        )
         process_id = _PROCESS_ID
         if self._patchers or opts.record:
             record_dict: dict[str, object] = {
@@ -1924,6 +1973,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 5 < min_level:
+            return
         self.log("TRACE", message, *args, **kwargs)
 
     def debug(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1934,6 +1989,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 10 < min_level:
+            return
         self.log("DEBUG", message, *args, **kwargs)
 
     def info(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1944,6 +2005,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 20 < min_level:
+            return
         self.log("INFO", message, *args, **kwargs)
 
     def notice(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1954,6 +2021,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 25 < min_level:
+            return
         self.log("NOTICE", message, *args, **kwargs)
 
     def success(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1964,6 +2037,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 30 < min_level:
+            return
         self.log("SUCCESS", message, *args, **kwargs)
 
     def warning(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1974,6 +2053,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 40 < min_level:
+            return
         self.log("WARNING", message, *args, **kwargs)
 
     def warn(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1984,6 +2069,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 40 < min_level:
+            return
         self.log("WARNING", message, *args, **kwargs)
 
     def error(self, message: object, *args: object, **kwargs: object) -> None:
@@ -1994,6 +2085,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 50 < min_level:
+            return
         self.log("ERROR", message, *args, **kwargs)
 
     def exception(
@@ -2048,6 +2145,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 55 < min_level:
+            return
         self.log("FAIL", message, *args, **kwargs)
 
     def critical(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2058,6 +2161,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 60 < min_level:
+            return
         self.log("CRITICAL", message, *args, **kwargs)
 
     def fatal(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2068,6 +2177,12 @@ class Logger:
             *args: Positional arguments for format string substitution.
             **kwargs: Keyword arguments for format string substitution.
         """
+        min_level = self._min_level_ref[0]
+        if min_level is None:
+            if not self._options.record:
+                return
+        elif 70 < min_level:
+            return
         self.log("FATAL", message, *args, **kwargs)
 
     def audit(self, message: object, *args: object, **kwargs: object) -> None:
@@ -2105,6 +2220,9 @@ class Logger:
         clone._start_time = self._start_time
         clone._disabled = self._disabled
         clone._level_sink_ids = self._level_sink_ids
+        clone._min_level_ref = self._min_level_ref
+        clone._needs_caller_ref = self._needs_caller_ref
+        clone._needs_thread_ref = self._needs_thread_ref
         clone._async_futures = self._async_futures
         clone._async_sinks = self._async_sinks
         clone._async_lock = self._async_lock
@@ -2144,6 +2262,10 @@ class Logger:
             for sid, (sink, _cfg) in clone._sink_configs.items()
             if getattr(sink, "_logly_captures_level", False)
         }
+        clone._min_level_ref = [clone._native.min_level()]
+        clone._needs_caller_ref = [True]
+        clone._needs_thread_ref = [True]
+        clone._refresh_sink_flags()
         memo[id(self)] = clone
         return clone
 
