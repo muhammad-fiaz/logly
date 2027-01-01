@@ -3,8 +3,6 @@ name: PyPI Publish
 on:
   release:
     types: [published]
-  push:
-    branches: [dev]
   workflow_dispatch:
 
 permissions:
@@ -51,7 +49,6 @@ jobs:
 
   test:
     name: Run Test Suite
-    if: github.event_name != 'push'
     uses: ./.github/workflows/testing.yml
 
   manylinux:
