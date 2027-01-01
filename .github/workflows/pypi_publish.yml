@@ -324,12 +324,29 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
       - name: Build wheel
+        if: matrix.arch != 'x86'
         uses: PyO3/maturin-action@v1
         with:
           container: ${{ matrix.container }}
           manylinux: ${{ matrix.manylinux }}
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          sccache: "true"
+          sccache: ${{ matrix.arch == 'x86_64' || matrix.arch == 'aarch64' }}
+      - name: Set up Python for x86 cross-build
+        if: matrix.arch == 'x86'
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python.version }}
+          allow-prereleases: true
+      - name: Install Rust x86 target
+        if: matrix.arch == 'x86'
+        run: rustup target add i686-unknown-linux-gnu
+      - name: Build x86 wheel
+        if: matrix.arch == 'x86'
+        uses: PyO3/maturin-action@v1
+        with:
+          target: i686-unknown-linux-gnu
+          container: off
+          args: --release --out dist --zig --find-interpreter --compatibility manylinux_2_28
       - name: Smoke test wheel
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
@@ -453,13 +470,30 @@ jobs:
           '
         env:
           REF_NAME: ${{ github.ref_name }}
-      - name: Build wheel
+      - name: Build wheel (native container)
+        if: matrix.arch == 'x86_64' || matrix.arch == 'aarch64' || matrix.arch == 'riscv64'
         uses: PyO3/maturin-action@v1
         with:
           container: ${{ matrix.container }}
           manylinux: musllinux_1_2
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
-          sccache: "true"
+          sccache: "false"
+      - name: Set up Python for musl cross-build
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python.version }}
+          allow-prereleases: true
+      - name: Install Rust musl target
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        run: rustup target add ${{ matrix.target }}
+      - name: Build musl wheel (cross with zig)
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          container: off
+          args: --release --out dist --zig --find-interpreter --compatibility musllinux_1_2
       - name: Smoke test wheel
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
