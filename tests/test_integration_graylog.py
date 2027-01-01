@@ -172,8 +172,6 @@ class TestGraylogSinkFlushClose:
         sink.close()  # should not raise
 
 
-
-
 def test_graylog_sink_closes_socket_on_send_error() -> None:
     from logly.integrations.graylog import GraylogSink
 

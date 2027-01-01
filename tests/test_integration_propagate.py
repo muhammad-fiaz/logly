@@ -145,8 +145,6 @@ class TestPropagateHandlerEmit:
         handler.emit(record)  # should not raise
 
 
-
-
 def test_propagate_handler_routes_messages_through_write() -> None:
     received: list[str] = []
 

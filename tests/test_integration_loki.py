@@ -116,8 +116,6 @@ class TestLokiSinkFlushClose:
         sink.close()
 
 
-
-
 def test_loki_uses_time_ns_and_does_not_crash_logger_on_error(
     capfd: pytest.CaptureFixture[str],
 ) -> None:

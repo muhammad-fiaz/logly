@@ -188,8 +188,6 @@ class TestSeqSinkFlushClose:
         sink.close()
 
 
-
-
 def test_seq_uses_rendered_message_field_and_reports_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

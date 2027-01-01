@@ -186,8 +186,6 @@ class TestLogstashSinkFlushClose:
         sink.close()  # should not raise
 
 
-
-
 def test_logstash_sink_closes_socket_on_send_error() -> None:
     from logly.integrations.logstash import LogstashSink
 

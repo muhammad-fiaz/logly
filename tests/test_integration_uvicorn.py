@@ -129,8 +129,6 @@ class TestUvicornHandler:
             mock_logger.opt.assert_called_once_with(depth=1, exception=exc_info[1])
 
 
-
-
 def test_uvicorn_forwards_exc_info_and_deduplicates_stderr_sink() -> None:
     from logly.integrations import uvicorn as uv_mod
 

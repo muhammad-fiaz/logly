@@ -112,8 +112,6 @@ class TestSlackHandlerFlushClose:
         handler.close()
 
 
-
-
 def test_slack_reports_error_redacted(capsys: pytest.CaptureFixture[str]) -> None:
     handler = SlackHandler("https://hooks.slack.invalid/services/T/B/SLACK_SECRET")
     with patch("urllib.request.urlopen", side_effect=OSError("network down SLACK_SECRET")):
