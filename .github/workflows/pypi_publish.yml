@@ -469,12 +469,6 @@ jobs:
             container: quay.io/pypa/musllinux_1_2_ppc64le
             python: { version: "3.13", flat: "cp313-cp313" }
           - os: ubuntu-latest
-            arch: s390x
-            target: s390x-unknown-linux-musl
-            platform: linux/s390x
-            container: quay.io/pypa/musllinux_1_2_s390x
-            python: { version: "3.13", flat: "cp313-cp313" }
-          - os: ubuntu-latest
             arch: riscv64
             target: riscv64gc-unknown-linux-musl
             platform: linux/riscv64
@@ -483,7 +477,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Set up QEMU
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x' || matrix.arch == 'riscv64'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 'riscv64'
         uses: docker/setup-qemu-action@v3
       - name: Build wheel (native container)
         if: matrix.arch == 'x86_64' || matrix.arch == 'aarch64' || matrix.arch == 'riscv64'
@@ -494,17 +488,17 @@ jobs:
           args: --release --out dist -i /opt/python/${{ matrix.python.flat }}/bin/python
           sccache: "false"
       - name: Set up Python for musl cross-build
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
         id: musl-py
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python.version }}
           allow-prereleases: true
       - name: Install Rust musl target
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
         run: rustup target add ${{ matrix.target }}
       - name: Build musl wheel (cross with zig)
-        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le' || matrix.arch == 's390x'
+        if: matrix.arch == 'x86' || matrix.arch == 'armv7' || matrix.arch == 'ppc64le'
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}

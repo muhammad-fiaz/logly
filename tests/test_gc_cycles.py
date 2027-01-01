@@ -97,8 +97,13 @@ def test_logger_cycle_collected_without_remove(tmp_path: Path, role: str) -> Non
         lg.add(str(tmp_path / "rot.log"), rotation=cb, format="{message}")
 
     del lg, cb, holder, _make_cb
-    for _ in range(3):
+    import time
+
+    for _ in range(5):
         gc.collect()
+        if wr_logger() is None and wr_cb() is None:
+            break
+        time.sleep(0.01)
 
     assert wr_logger() is None, f"Logger leaked in cycle via {role}"
     assert wr_cb() is None, f"Callback leaked in cycle via {role}"

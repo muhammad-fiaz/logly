@@ -263,31 +263,31 @@ print(f"Level: {logger._level}")
 
 ## Known limitations
 
-- **Fixed `enqueue=True` queue capacity (`DropNewest`):** `EnqueueSink` uses a
-  bounded 1,000-record channel with drop-newest backpressure. If producers
-  outpace the worker thread, new records are dropped and reported as a
-  `LoglyError::Concurrency` error rather than blocking the caller. Lower-level
-  Rust `concurrency::Backpressure::Grow` uses an unbounded `mpsc::channel()`
-  and is opt-in only.
-- **Process `fork()` behavior:** POSIX `fork()` does not replicate live
-  background `enqueue=True` worker threads into child processes. Child
-  processes should create or reconfigure their own sinks after forking.
-- **Non-CPython runtimes (`PyPy 3.11`, `GraalPy 25.4`):** Tracing garbage
-  collectors on PyPy and GraalPy do not traverse CPython `tp_traverse`/
-  `tp_clear` hooks inside Rust allocations. Logly keeps strong references in
-  Python (`Logger._sink_configs`) and stores `weakref.ref` inside Rust `PySlot`
-  on those runtimes so cycles are collected without calling `remove()`.
-  Non-weakrefable targets (such as built-in C callables) keep a strong handle.
-- **Filtered-out and exception formatting overhead:** Because `Logger.info()`
-  remains a pure-Python wrapper (preserving introspection and subclassing),
-  pure C `METH_FASTCALL` loggers have lower call-frame overhead on
-  filtered-out calls. Exception tracebacks use Python's
-  `traceback.format_exception()`. See [Comparison](../comparison.md).
-- **`musllinux` on `s390x`:** Cross-building `musllinux_1_2_s390x` under QEMU
-  with the Alpine edge toolchain is slow and may exceed a 60-minute CI timeout;
-  `manylinux_2_28_s390x` wheels and the source distribution (`sdist`) are
-  published alongside it.
+- **`filtered_out` call overhead:** `Logger.info()` stays a pure-Python
+  wrapper to preserve introspection and subclassing. Under
+  `#![forbid(unsafe_code)]`, a 0-arg PyO3 boundary call already costs ~49.4 ns,
+  so pure C `METH_FASTCALL` loggers are faster on filtered-out calls
+  (`103.6 ns` vs `59.2 ns` on CPython 3.12.16 Windows 11). Exception formatting
+  is handled by `_format_exception_fast()` (`8.7 µs`, 4.7× faster than
+  `picologging`). See [Comparison](../comparison.md).
 - **Signal safety:** Python signal handlers should avoid heavy I/O or calling
   `complete()`/`remove()` on loggers whose locks may already be held on the
   interrupted thread.
+
+## Unsupported targets
+
+The following targets are not built or published as prebuilt wheels (users on
+these targets may still attempt to build from the `sdist`):
+
+- **`musllinux` on `s390x` (`s390x-unknown-linux-musl`):** Rust Tier 3 target
+  with no prebuilt `rustup` std artifacts; QEMU Alpine edge builds exceeded
+  60 minutes. `manylinux_2_28_s390x` wheels remain published.
+- **`PyPy 3.11` on Windows:** Upstream PyPy 3.11.17 Windows non-BMP Unicode
+  path bug causes `os.listdir`/`shutil.rmtree` to fail with
+  `UnicodeEncodeError: surrogates not allowed` on emoji paths (Linux and macOS
+  PyPy 3.11 pass). PyPy wheels are not published to PyPI.
+- **`GraalPy 25.4`:** Multithreaded `add()`/`remove()` stress completes with
+  zero deadlocks (`129s` for 30 rounds, ~4.3s/round) and all GC-cycle tests
+  pass, but GraalPy's C-API overhead makes it unsuitable for prebuilt wheels.
+  GraalPy wheels are not published to PyPI.
 
