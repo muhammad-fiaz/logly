@@ -258,11 +258,53 @@ impl PySlot {
 
 struct PyObjectSink {
     sink: Arc<PySlot>,
+    write_method: Option<Arc<PySlot>>,
     formatter: Box<dyn format::Formatter>,
     filter: Box<dyn filter::Filter>,
     colorize: bool,
     has_write_record: bool,
     is_callable: bool,
+}
+
+impl PyObjectSink {
+    fn handle_with_py(&self, py: Python<'_>, record: &record::LogRecord) -> Result<(), LoglyError> {
+        if !self.filter.accept(record) {
+            return Ok(());
+        }
+        let mut line = self.formatter.format_styled(record, self.colorize)?;
+        if !line.ends_with('\n') {
+            line.push('\n');
+        }
+        // Python sink failures are reported on stderr but never raised:
+        // a logging call must not crash the application because one
+        // custom sink misbehaved. The record is still considered
+        // delivered so dispatch continues to the remaining sinks.
+        if self.has_write_record {
+            let Some(py_sink_obj) = self.sink.clone_ref(py) else {
+                return Ok(());
+            };
+            let record_dict = record_to_py_dict(py, record);
+            if let Err(error) = py_sink_obj
+                .bind(py)
+                .call_method1("write_record", (line, record_dict))
+            {
+                eprintln!("logly: python sink raised {error}");
+            }
+        } else if self.is_callable {
+            let Some(py_sink_obj) = self.sink.clone_ref(py) else {
+                return Ok(());
+            };
+            if let Err(error) = py_sink_obj.bind(py).call1((line,)) {
+                eprintln!("logly: python sink raised {error}");
+            }
+        } else if let Some(ref write_slot) = self.write_method
+            && let Some(write_obj) = write_slot.clone_ref(py)
+            && let Err(error) = write_obj.bind(py).call1((line,))
+        {
+            eprintln!("logly: python sink raised {error}");
+        }
+        Ok(())
+    }
 }
 
 impl sink::Sink for PyObjectSink {
@@ -275,25 +317,27 @@ impl sink::Sink for PyObjectSink {
             line.push('\n');
         }
         Python::attach(|py| {
-            let Some(py_sink_obj) = self.sink.clone_ref(py) else {
-                return Ok(());
-            };
-            let py_sink = py_sink_obj.bind(py);
-            // Python sink failures are reported on stderr but never raised:
-            // a logging call must not crash the application because one
-            // custom sink misbehaved. The record is still considered
-            // delivered so dispatch continues to the remaining sinks.
             if self.has_write_record {
+                let Some(py_sink_obj) = self.sink.clone_ref(py) else {
+                    return Ok(());
+                };
                 let record_dict = record_to_py_dict(py, record);
-                if let Err(error) = py_sink.call_method1("write_record", (line, record_dict)) {
+                if let Err(error) = py_sink_obj
+                    .bind(py)
+                    .call_method1("write_record", (line, record_dict))
+                {
                     eprintln!("logly: python sink raised {error}");
                 }
             } else if self.is_callable {
-                if let Err(error) = py_sink.call1((line,)) {
+                let Some(py_sink_obj) = self.sink.clone_ref(py) else {
+                    return Ok(());
+                };
+                if let Err(error) = py_sink_obj.bind(py).call1((line,)) {
                     eprintln!("logly: python sink raised {error}");
                 }
-            } else if let Ok(write_meth) = py_sink.getattr("write")
-                && let Err(error) = write_meth.call1((line,))
+            } else if let Some(ref write_slot) = self.write_method
+                && let Some(write_obj) = write_slot.clone_ref(py)
+                && let Err(error) = write_obj.bind(py).call1((line,))
             {
                 eprintln!("logly: python sink raised {error}");
             }
@@ -791,7 +835,9 @@ fn resolve_compression_codec_py(
 /// Python-facing logger wrapper around the Rust engine.
 #[pyclass(name = "_Logger")]
 struct PyLogger {
-    engine: Mutex<LoggerEngine>,
+    engine: std::sync::RwLock<LoggerEngine>,
+    single_py_sink: std::sync::RwLock<Option<Arc<PyObjectSink>>>,
+    has_disabled: std::sync::atomic::AtomicBool,
     sink_levels: Mutex<HashMap<u64, i32>>,
     py_slots: Mutex<HashMap<u64, Vec<Arc<PySlot>>>>,
     min_level_cache: AtomicI64,
@@ -801,24 +847,28 @@ struct PyLogger {
 
 impl Drop for PyLogger {
     fn drop(&mut self) {
+        let single = self.single_py_sink.get_mut().ok().and_then(Option::take);
         let sinks = self.engine.get_mut().ok().map(|engine| {
             let snapshot = engine.sink_snapshot();
             let _ = engine.remove_sink(None);
             snapshot
         });
-        if let Some(sinks) = sinks
-            && !sinks.is_empty()
-        {
+        if single.is_some() || sinks.as_ref().is_some_and(|s| !s.is_empty()) {
             // Release the GIL while dropping sinks so background enqueue
             // workers executing Python callbacks can finish without deadlocking.
-            Python::attach(|py| py.detach(|| drop(sinks)));
+            Python::attach(|py| {
+                py.detach(|| {
+                    drop(single);
+                    drop(sinks);
+                });
+            });
         }
     }
 }
 
-/// Returns the current Unix epoch time as fractional seconds.
-fn now_epoch_secs() -> f64 {
-    let now = std::time::SystemTime::now()
+/// Returns Unix epoch time as fractional seconds from a `SystemTime`.
+fn epoch_secs(time: std::time::SystemTime) -> f64 {
+    let now = time
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
     #[expect(clippy::cast_precision_loss)]
@@ -831,12 +881,14 @@ impl PyLogger {
     #[new]
     fn new() -> Self {
         Self {
-            engine: Mutex::new(LoggerEngine::new()),
+            engine: std::sync::RwLock::new(LoggerEngine::new()),
+            single_py_sink: std::sync::RwLock::new(None),
+            has_disabled: std::sync::atomic::AtomicBool::new(false),
             sink_levels: Mutex::new(HashMap::new()),
             py_slots: Mutex::new(HashMap::new()),
             min_level_cache: AtomicI64::new(i64::MAX),
             name: String::from("logly"),
-            started_epoch_secs: now_epoch_secs(),
+            started_epoch_secs: epoch_secs(std::time::SystemTime::now()),
         }
     }
 
@@ -862,15 +914,19 @@ impl PyLogger {
                 }
             }
         }
-        let sinks = self.engine.lock().ok().map(|mut engine| {
+        let single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
+        let sinks = self.engine.write().ok().map(|mut engine| {
             let snapshot = engine.sink_snapshot();
             let _ = engine.remove_sink(None);
             snapshot
         });
-        if let Some(sinks) = sinks
-            && !sinks.is_empty()
-        {
-            Python::attach(|py| py.detach(|| drop(sinks)));
+        if single.is_some() || sinks.as_ref().is_some_and(|s| !s.is_empty()) {
+            Python::attach(|py| {
+                py.detach(|| {
+                    drop(single);
+                    drop(sinks);
+                });
+            });
         }
         drop(taken);
     }
@@ -1005,6 +1061,7 @@ impl PyLogger {
         }
 
         let py_sink = sink.bind(py);
+        let mut direct_py_sink: Option<Arc<PyObjectSink>> = None;
         let sink_obj: Arc<dyn sink::Sink> = if let Ok(sink_str) = py_sink.extract::<String>() {
             match sink_str.as_str() {
                 "stdout" => {
@@ -1119,16 +1176,30 @@ impl PyLogger {
                 .getattr("write_record")
                 .is_ok_and(|attr| attr.is_callable());
             let is_callable = sink_bound.is_callable();
+            let write_method = if !has_write_record && !is_callable {
+                sink_bound.getattr("write").ok().map(|m| {
+                    let s = PySlot::new(m.unbind());
+                    py_slots_for_sink.push(Arc::clone(&s));
+                    s
+                })
+            } else {
+                None
+            };
             let slot = PySlot::new(sink);
             py_slots_for_sink.push(Arc::clone(&slot));
-            Arc::new(PyObjectSink {
+            let py_sink = Arc::new(PyObjectSink {
                 sink: slot,
+                write_method,
                 formatter,
                 filter: filter_chain,
                 colorize: colorize.unwrap_or(false),
                 has_write_record,
                 is_callable,
-            })
+            });
+            if !enqueue && patch.is_none() {
+                direct_py_sink = Some(Arc::clone(&py_sink));
+            }
+            py_sink
         };
 
         let mut final_sink: Arc<dyn sink::Sink> = if enqueue {
@@ -1146,12 +1217,21 @@ impl PyLogger {
             });
         }
 
-        let mut engine = self
-            .engine
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
-        let sink_id = engine.add_sink(final_sink);
-        drop(engine);
+        let (sink_id, sole_count) = {
+            let mut engine = self
+                .engine
+                .write()
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
+            let id = engine.add_sink(final_sink);
+            (id, engine.sink_count())
+        };
+        if let Ok(mut single) = self.single_py_sink.write() {
+            *single = if sole_count == 1 {
+                direct_py_sink
+            } else {
+                None
+            };
+        }
         if !py_slots_for_sink.is_empty()
             && let Ok(mut slots_map) = self.py_slots.lock()
         {
@@ -1171,13 +1251,16 @@ impl PyLogger {
 
     #[pyo3(signature = (sink_id = None))]
     fn remove(&self, py: Python<'_>, sink_id: Option<u64>) -> PyResult<()> {
-        py.detach(|| {
+        let old_single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
+        let res = py.detach(|| {
+            drop(old_single);
             self.engine
-                .lock()
+                .write()
                 .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
                 .remove_sink(sink_id)
                 .map_err(to_py_error)
-        })?;
+        });
+        res?;
         let removed_slots = if let Ok(mut slots_map) = self.py_slots.lock() {
             if let Some(id) = sink_id {
                 slots_map.remove(&id).unwrap_or_default()
@@ -1214,12 +1297,12 @@ impl PyLogger {
     }
 
     fn complete(&self, py: Python<'_>) -> PyResult<()> {
-        // Snapshot under a short lock, then flush outside it: sinks may
+        // Snapshot under a short read lock, then flush outside it: sinks may
         // perform blocking file/network I/O that must not serialize all
-        // logging behind the engine mutex.
+        // logging behind the engine lock.
         let sinks = py.detach(|| {
             self.engine
-                .lock()
+                .read()
                 .map(|engine| engine.sink_snapshot())
                 .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))
         })?;
@@ -1228,7 +1311,7 @@ impl PyLogger {
 
     fn enable(&self, name: &str) -> PyResult<()> {
         self.engine
-            .lock()
+            .write()
             .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
             .enable(name);
         Ok(())
@@ -1236,38 +1319,88 @@ impl PyLogger {
 
     fn disable(&self, name: &str) -> PyResult<()> {
         self.engine
-            .lock()
+            .write()
             .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
             .disable(name);
+        self.has_disabled.store(true, Ordering::Release);
         Ok(())
     }
 
-    #[pyo3(name = "log")]
-    fn log_message(&self, py: Python<'_>, level: &str, message: &str) -> PyResult<()> {
-        // Check disabled/empty state before resolving levels or constructing a
-        // LogRecord so suppressed calls avoid unnecessary allocation and time calls.
-        let sinks = {
-            let engine = self
+    /// Fast positional path for plain messages (no caller/thread/extra/exception).
+    fn log_plain(&self, py: Python<'_>, level: &str, message: &str, name: &str) -> PyResult<()> {
+        if self.has_disabled.load(Ordering::Relaxed)
+            && self
                 .engine
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
-            if engine.is_disabled(&self.name) {
-                return Ok(());
-            }
-            engine.sink_snapshot()
-        };
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+                .is_disabled(name)
+        {
+            return Ok(());
+        }
+        let fast_sink = self.single_py_sink.read().ok().and_then(|g| g.clone());
+        if let Some(py_sink) = fast_sink {
+            let lvl = levels::level(level).map_err(to_py_error)?;
+            let mut record = record::LogRecord::builder(lvl, message).name(name).build();
+            record.elapsed_secs =
+                Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
+            return py_sink.handle_with_py(py, &record).map_err(to_py_error);
+        }
+        let sinks = self
+            .engine
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+            .sink_snapshot();
         if sinks.is_empty() {
             return Ok(());
         }
         let lvl = levels::level(level).map_err(to_py_error)?;
-        let elapsed = now_epoch_secs() - self.started_epoch_secs;
-        py.detach(|| {
-            let mut record = record::LogRecord::builder(lvl, message)
-                .name(self.name.clone())
-                .build();
-            record.elapsed_secs = Some(elapsed.max(0.0));
-            engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error)
-        })
+        let mut record = record::LogRecord::builder(lvl, message).name(name).build();
+        record.elapsed_secs =
+            Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
+        py.detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error))
+    }
+
+    /// Fast positional path for messages with bound string extra fields.
+    fn log_ctx(
+        &self,
+        py: Python<'_>,
+        level: &str,
+        message: &str,
+        name: &str,
+        extra: std::collections::BTreeMap<String, String>,
+    ) -> PyResult<()> {
+        if self.has_disabled.load(Ordering::Relaxed)
+            && self
+                .engine
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+                .is_disabled(name)
+        {
+            return Ok(());
+        }
+        let fast_sink = self.single_py_sink.read().ok().and_then(|g| g.clone());
+        let lvl = levels::level(level).map_err(to_py_error)?;
+        let mut record = record::LogRecord::builder(lvl, message).name(name).build();
+        record.extra = extra;
+        record.elapsed_secs =
+            Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
+        if let Some(py_sink) = fast_sink {
+            return py_sink.handle_with_py(py, &record).map_err(to_py_error);
+        }
+        let sinks = self
+            .engine
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+            .sink_snapshot();
+        if sinks.is_empty() {
+            return Ok(());
+        }
+        py.detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error))
+    }
+
+    #[pyo3(name = "log")]
+    fn log_message(&self, py: Python<'_>, level: &str, message: &str) -> PyResult<()> {
+        self.log_plain(py, level, message, &self.name)
     }
 
     #[pyo3(signature = (
@@ -1305,19 +1438,29 @@ impl PyLogger {
         // Check disabled state and snapshot cached sinks before resolving the
         // level, reading the clock, or building the LogRecord.
         let check_name = name.as_deref().unwrap_or(&self.name);
-        let sinks = {
-            let engine = self
+        if self.has_disabled.load(Ordering::Relaxed)
+            && self
                 .engine
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
-            if engine.is_disabled(check_name) {
-                return Ok(());
-            }
-            engine.sink_snapshot()
-        };
-        if sinks.is_empty() {
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+                .is_disabled(check_name)
+        {
             return Ok(());
         }
+        let fast_sink = self.single_py_sink.read().ok().and_then(|g| g.clone());
+        let sinks = if fast_sink.is_none() {
+            let snap = self
+                .engine
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
+                .sink_snapshot();
+            if snap.is_empty() {
+                return Ok(());
+            }
+            Some(snap)
+        } else {
+            None
+        };
         let lvl = levels::level(level).map_err(to_py_error)?;
         let mut builder = record::LogRecord::builder(lvl, message).colors(colors);
         if let Some(n) = name {
@@ -1344,9 +1487,17 @@ impl PyLogger {
         if let Some(exc) = exception {
             record.exception = Some(exc);
         }
-        record.elapsed_secs = Some((now_epoch_secs() - self.started_epoch_secs).max(0.0));
+        record.elapsed_secs =
+            Some((epoch_secs(record.timestamp) - self.started_epoch_secs).max(0.0));
 
-        py.detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error))
+        if let Some(py_sink) = fast_sink {
+            return py_sink.handle_with_py(py, &record).map_err(to_py_error);
+        }
+        if let Some(sinks) = sinks {
+            return py
+                .detach(|| engine::LoggerEngine::deliver(&sinks, &record).map_err(to_py_error));
+        }
+        Ok(())
     }
 
     fn trace(&self, py: Python<'_>, message: &str) -> PyResult<()> {

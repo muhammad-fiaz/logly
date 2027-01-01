@@ -146,6 +146,12 @@ class _Logger:
             message: The log message text.
         """
         ...
+    def log_plain(self, level: str, message: str, name: str) -> None:
+        """Fast positional path for plain messages without metadata."""
+        ...
+    def log_ctx(self, level: str, message: str, name: str, extra: dict[str, str]) -> None:
+        """Fast positional path for messages with string extra fields."""
+        ...
     def log_structured(
         self,
         level: str,
