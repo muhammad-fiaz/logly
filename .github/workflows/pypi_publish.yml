@@ -347,7 +347,7 @@ jobs:
         with:
           target: i686-unknown-linux-gnu
           container: off
-          args: --release --out dist --zig -i "${{ steps.x86-py.outputs.python-path }}" --compatibility manylinux_2_28
+          args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility manylinux_2_28
       - name: Smoke test wheel
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
@@ -495,8 +495,8 @@ jobs:
         with:
           target: ${{ matrix.target }}
           container: off
-          args: --release --out dist --zig -i "${{ steps.musl-py.outputs.python-path }}" --compatibility musllinux_1_2
-      - name: Build musl s390x wheel (container distro toolchain)
+          args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility musllinux_1_2
+      - name: Build musl s390x wheel (container edge toolchain)
         if: matrix.arch == 's390x'
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
@@ -504,7 +504,8 @@ jobs:
             "${{ matrix.container }}" \
             sh -c "
               set -e
-              apk add --no-cache rust cargo cmake perl make gcc g++ musl-dev linux-headers patchelf
+              apk add --no-cache -X https://dl-cdn.alpinelinux.org/alpine/edge/main -X https://dl-cdn.alpinelinux.org/alpine/edge/community rust cargo
+              apk add --no-cache cmake perl make gcc g++ musl-dev linux-headers patchelf
               rustc --version
               PY=/opt/python/${{ matrix.python.flat }}/bin/python
               \$PY -m pip install --no-cache-dir 'maturin>=1.14.1,<2.0'

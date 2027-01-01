@@ -289,7 +289,7 @@ jobs:
         with:
           target: i686-unknown-linux-gnu
           container: off
-          args: --release --out dist --zig -i "${{ steps.setup-python.outputs.python-path }}" --compatibility off
+          args: --release --out dist --zig -i python${{ matrix.python.version }} --compatibility off
       - name: Run pytest in linux/386 container
         run: |
           docker run --rm --platform linux/386 \
