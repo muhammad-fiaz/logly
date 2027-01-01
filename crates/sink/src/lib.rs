@@ -276,7 +276,9 @@ impl FileSink {
         let (file, initial_size) = if delay {
             (None, 0)
         } else {
-            if let Some(parent) = path.parent() {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
                 std::fs::create_dir_all(parent)?;
             }
             let f = OpenOptions::new()
@@ -480,7 +482,9 @@ impl Sink for FileSink {
         }
 
         if guard.is_none() {
-            if let Some(parent) = self.path.parent() {
+            if let Some(parent) = self.path.parent()
+                && !parent.as_os_str().is_empty()
+            {
                 std::fs::create_dir_all(parent)?;
             }
             let f = OpenOptions::new()

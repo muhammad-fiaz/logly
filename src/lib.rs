@@ -1065,6 +1065,15 @@ impl PyLogger {
 
     fn __clear__(&self) {
         let mut taken: Vec<Py<PyAny>> = Vec::new();
+        let (removed, single) = {
+            let removed = self
+                .engine
+                .write()
+                .ok()
+                .and_then(|mut engine| engine.take_sinks(None).ok());
+            let single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
+            (removed, single)
+        };
         if let Ok(mut slots_map) = self.py_slots.lock() {
             for (_, slots) in slots_map.drain() {
                 for slot in slots {
@@ -1074,17 +1083,11 @@ impl PyLogger {
                 }
             }
         }
-        let single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
-        let sinks = self.engine.write().ok().map(|mut engine| {
-            let snapshot = engine.sink_snapshot();
-            let _ = engine.remove_sink(None);
-            snapshot
-        });
-        if single.is_some() || sinks.as_ref().is_some_and(|s| !s.is_empty()) {
+        if single.is_some() || removed.is_some() {
             Python::attach(|py| {
                 py.detach(|| {
                     drop(single);
-                    drop(sinks);
+                    drop(removed);
                 });
             });
         }
@@ -1196,7 +1199,11 @@ impl PyLogger {
         } else {
             let fmt_obj = format.unwrap_or_else(|| {
                 let default_fmt = "{level} | {message}";
-                default_fmt.into_pyobject(py).unwrap().unbind().into()
+                default_fmt
+                    .into_pyobject(py)
+                    .unwrap_or_else(|e| match e {})
+                    .unbind()
+                    .into()
             });
             let fmt_bound = fmt_obj.bind(py);
             if let Ok(fmt_str) = fmt_bound.extract::<String>() {
@@ -1390,21 +1397,22 @@ impl PyLogger {
             });
         }
 
-        let (sink_id, sole_count) = {
+        let sink_id = {
             let mut engine = self
                 .engine
                 .write()
                 .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
             let id = engine.add_sink(final_sink);
-            (id, engine.sink_count())
+            let sole_count = engine.sink_count();
+            if let Ok(mut single) = self.single_py_sink.write() {
+                *single = if sole_count == 1 {
+                    direct_py_sink
+                } else {
+                    None
+                };
+            }
+            id
         };
-        if let Ok(mut single) = self.single_py_sink.write() {
-            *single = if sole_count == 1 {
-                direct_py_sink
-            } else {
-                None
-            };
-        }
         if !py_slots_for_sink.is_empty()
             && let Ok(mut slots_map) = self.py_slots.lock()
         {
@@ -1424,16 +1432,22 @@ impl PyLogger {
 
     #[pyo3(signature = (sink_id = None))]
     fn remove(&self, py: Python<'_>, sink_id: Option<u64>) -> PyResult<()> {
-        let old_single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
-        let res = py.detach(|| {
-            drop(old_single);
-            self.engine
+        let (removed, old_single) = py.detach(|| -> PyResult<_> {
+            let mut engine = self
+                .engine
                 .write()
-                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?
-                .remove_sink(sink_id)
-                .map_err(to_py_error)
+                .map_err(|_| PyRuntimeError::new_err("logger lock is unavailable"))?;
+            let removed = engine.take_sinks(sink_id).map_err(to_py_error)?;
+            let old_single = self.single_py_sink.write().ok().and_then(|mut g| g.take());
+            Ok((removed, old_single))
+        })?;
+        // Drop removed sinks, superseded cache snapshot, and previous fast-path
+        // reference outside all engine locks and without the GIL so a background
+        // enqueue worker calling back into the logger cannot deadlock on join().
+        py.detach(|| {
+            drop(old_single);
+            drop(removed);
         });
-        res?;
         let removed_slots = if let Ok(mut slots_map) = self.py_slots.lock() {
             if let Some(id) = sink_id {
                 slots_map.remove(&id).unwrap_or_default()

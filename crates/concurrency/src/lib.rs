@@ -344,7 +344,9 @@ impl<T: Send + 'static> Drop for BackgroundWorker<T> {
     fn drop(&mut self) {
         if self.handle.is_some() {
             self.sender.take();
-            if let Some(handle) = self.handle.take() {
+            if let Some(handle) = self.handle.take()
+                && self.worker_thread_id.get() != Some(&thread::current().id())
+            {
                 let _ = handle.join();
             }
         }

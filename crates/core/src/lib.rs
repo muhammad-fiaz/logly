@@ -45,6 +45,12 @@ use std::sync::Arc;
 /// [`LoggerEngine::remove_sink`].
 pub type SinkId = u64;
 
+/// Removed sinks paired with the superseded snapshot cache.
+///
+/// Returned by [`LoggerEngine::take_sinks`] so callers can drop both outside
+/// any engine lock.
+pub type RemovedSinks = (Vec<Arc<dyn Sink>>, Arc<[Arc<dyn Sink>]>);
+
 /// The central dispatch engine for the logging system.
 ///
 /// `LoggerEngine` owns a registry of sinks and dispatches every log record
@@ -103,6 +109,31 @@ impl LoggerEngine {
         sink_id
     }
 
+    /// Removes a specific sink or all sinks and returns both the removed sinks
+    /// and the superseded cache snapshot so callers can drop them outside any
+    /// engine lock (avoiding deadlocks if a dropped background worker calls back
+    /// into the logger during shutdown).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LoglyError::Sink`] if `sink_id` does not match any
+    /// registered sink.
+    pub fn take_sinks(&mut self, sink_id: Option<SinkId>) -> LoglyResult<RemovedSinks> {
+        let removed = if let Some(sink_id) = sink_id {
+            let sink = self
+                .sinks
+                .remove(&sink_id)
+                .ok_or_else(|| LoglyError::Sink(format!("unknown sink id: {sink_id}")))?;
+            vec![sink]
+        } else {
+            self.sinks.drain().map(|(_, sink)| sink).collect()
+        };
+        let next_cache: Arc<[Arc<dyn Sink>]> =
+            self.sinks.values().cloned().collect::<Vec<_>>().into();
+        let old_cache = std::mem::replace(&mut self.cached_sinks, next_cache);
+        Ok((removed, old_cache))
+    }
+
     /// Removes a specific sink or all sinks.
     ///
     /// # Arguments
@@ -114,14 +145,7 @@ impl LoggerEngine {
     /// Returns a [`LoglyError::Sink`] if `sink_id` does not match any
     /// registered sink.
     pub fn remove_sink(&mut self, sink_id: Option<SinkId>) -> LoglyResult<()> {
-        if let Some(sink_id) = sink_id {
-            self.sinks
-                .remove(&sink_id)
-                .ok_or_else(|| LoglyError::Sink(format!("unknown sink id: {sink_id}")))?;
-        } else {
-            self.sinks.clear();
-        }
-        self.rebuild_sink_cache();
+        let _ = self.take_sinks(sink_id)?;
         Ok(())
     }
 
