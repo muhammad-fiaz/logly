@@ -14,14 +14,19 @@ compression, structured output, and framework integrations.
 All numbers below are generated from raw measurements saved in
 `benchmarks/results.json` (median ns/call, standard deviation, and
 throughput in calls/sec). Lower latency and higher throughput are better.
+Every library emits equivalent output fields into the same sink type
+with matching flush, rollover, and zero-drop queue guarantees.
 
 ### Environment
 
 - **OS:** Windows 11 (`Windows-11-10.0.26300-SP0`)
 - **CPU:** `Intel64 Family 6 Model 167 Stepping 1, GenuineIntel`
 - **Python:** CPython `3.12.16`
-- **Peak RSS (benchmark process):** `33.27 MiB`
-- **Versions:** `logly 0.2.6`, `stdlib 3.12.16`, `loguru 0.8.0`,
+- **Iterations / runs:** `5,000` iterations × `3` runs (`rotation`: `512`
+  writes × `512` bytes = 4 full `64 KiB` rollovers per round; `queued`:
+  `500`-record batches asserting zero drops, including drain time)
+- **Peak RSS (benchmark process):** `34.89 MiB`
+- **Versions:** `logly 0.2.7`, `stdlib 3.12.16`, `loguru 0.8.0`,
   `structlog 26.1.0`, `picologging 0.9.3`
 
 ### Reproduce
@@ -29,47 +34,53 @@ throughput in calls/sec). Lower latency and higher throughput are better.
 ```bash
 uv sync --group dev --group bench
 uv run --no-sync maturin develop --release
-uv run --no-sync python benchmarks/compare.py --iterations 5000 --out benchmarks/results.json
+uv run --no-sync python benchmarks/compare.py --iterations 5000 --runs 3 --out benchmarks/results.json
 ```
 
 ### Results (median ns/call, spread, throughput)
 
 | Case | `logly` | `stdlib` | `loguru` | `structlog` | `picologging` |
 |------|--------:|---------:|---------:|------------:|--------------:|
-| `filtered_out` | **104.2 ns** (±6.5, 9.60M/s) | 134.8 ns (±3.0, 7.42M/s) | 204.8 ns (±16.2, 4.88M/s) | 973.9 ns (±53.0, 1.03M/s) | 61.0 ns (±19.7, 16.40M/s) |
-| `console` | **2,314.7 ns** (±185.4, 432k/s) | 8,600.3 ns (±1,398.8, 116k/s) | 9,496.7 ns (±420.5, 105k/s) | 2,590.4 ns (±145.5, 386k/s) | 682.0 ns (±31.8, 1.47M/s) |
-| `file` | **6,906.3 ns** (±693.7, 145k/s) | 14,497.6 ns (±801.5, 69k/s) | 16,705.1 ns (±1,319.7, 60k/s) | n/a | n/a |
-| `json` | **6,695.8 ns** (±246.3, 149k/s) | 9,652.3 ns (±690.9, 104k/s) | 33,653.2 ns (±6,704.8, 30k/s) | 4,007.5 ns (±302.2, 250k/s) | n/a |
-| `args_formatting` | **2,498.8 ns** (±286.7, 400k/s) | 8,076.6 ns (±803.1, 124k/s) | 11,852.3 ns (±4,195.8, 84k/s) | 4,525.5 ns (±495.6, 221k/s) | 869.4 ns (±54.3, 1.15M/s) |
-| `context` | **2,553.5 ns** (±440.0, 392k/s) | 8,396.7 ns (±748.7, 119k/s) | 9,687.4 ns (±343.5, 103k/s) | 3,096.4 ns (±270.7, 323k/s) | n/a |
-| `exception` | **17,010.6 ns** (±1,948.2, 59k/s) | 23,359.1 ns (±4,634.0, 43k/s) | 25,036.4 ns (±1,624.9, 40k/s) | n/a | n/a |
-| `rotation` | **13,078.8 ns** (±44,047.2, 76k/s) | 23,678.8 ns (±22,863.6, 42k/s) | 30,201.5 ns (±30,327.9, 33k/s) | n/a | n/a |
-| `queued` | **13,269.7 ns** (75k/s) | 12,977.4 ns (77k/s) | 109,563.5 ns (9.1k/s) | n/a | n/a |
-| `threads_1` | **2,524.0 ns** (396k/s) | 7,902.4 ns (127k/s) | 10,575.2 ns (95k/s) | 3,981.8 ns (251k/s) | 694.9 ns (1.44M/s) |
-| `threads_8` | **8,843.6 ns** (113k/s) | 7,963.5 ns (126k/s) | 14,769.4 ns (68k/s) | 3,934.1 ns (254k/s) | 976.8 ns (1.02M/s) |
+| `filtered_out` | **120.7 ns** (±3.4, 8.28M/s) | 144.1 ns (±11.2, 6.94M/s) | 209.9 ns (±46.4, 4.76M/s) | 1,266.1 ns (±73.7, 790k/s) | 59.2 ns (±11.9, 16.90M/s) |
+| `console` | **525.5 ns** (±11.0, 1.90M/s) | 10,196.4 ns (±3,240.2, 98k/s) | 10,818.6 ns (±310.9, 92k/s) | 2,853.2 ns (±48.2, 350k/s) | 724.3 ns (±54.5, 1.38M/s) |
+| `file` | **5,205.7 ns** (±312.0, 192k/s) | 15,374.5 ns (±6,227.4, 65k/s) | 16,641.1 ns (±6,675.0, 60k/s) | n/a | 5,340.8 ns (±6,403.6, 187k/s) |
+| `json` | **3,775.7 ns** (±191.0, 265k/s) | 19,165.2 ns (±481.2, 52k/s) | 34,339.0 ns (±666.8, 29k/s) | 16,937.2 ns (±6,311.2, 59k/s) | n/a |
+| `args_formatting` | **813.2 ns** (±87.4, 1.23M/s) | 9,512.0 ns (±261.8, 105k/s) | 11,818.3 ns (±146.3, 85k/s) | 3,340.8 ns (±27.4, 299k/s) | 1,006.9 ns (±25.4, 993k/s) |
+| `context` | **1,135.4 ns** (±31.6, 881k/s) | 10,251.1 ns (±314.9, 98k/s) | 10,785.9 ns (±216.0, 93k/s) | 1,488.3 ns (±22.4, 672k/s) | n/a |
+| `exception` | **57,096.4 ns** (±3,155.8, 18k/s) | 61,988.0 ns (±1,315.1, 16k/s) | 208,420.5 ns (±2,147.1, 5k/s) | n/a | 41,891.6 ns (±1,884.6, 24k/s) |
+| `rotation` | **17,859.4 ns** (±2,006.2, 56k/s) | 30,351.4 ns (±632.8, 33k/s) | 37,022.7 ns (±746.3, 27k/s) | n/a | 30,653.5 ns (±994.0, 33k/s) |
+| `queued` | **1,674.2 ns** (±60.4, 597k/s) | 15,348.2 ns (±1,953.9, 65k/s) | 99,665.0 ns (±8,506.1, 10k/s) | n/a | 2,178.6 ns (±246.1, 459k/s) |
+| `threads_1` | **589.5 ns** (±78.8, 1.70M/s) | 9,291.5 ns (±1,042.7, 108k/s) | 9,587.5 ns (±160.8, 104k/s) | 2,572.5 ns (±76.0, 389k/s) | 750.0 ns (±18.3, 1.33M/s) |
+| `threads_8` | **800.0 ns** (±32.5, 1.25M/s) | 8,747.4 ns (±905.1, 114k/s) | 9,933.8 ns (±170.3, 101k/s) | 2,857.8 ns (±425.5, 350k/s) | 974.1 ns (±27.4, 1.03M/s) |
 
 ### Notes on Results & Losses
 
-- **`picologging`** is faster in the five micro-cases it supports
-  (`filtered_out`, `console`, `args_formatting`, `threads_1`,
-  `threads_8`). It is a minimal C++ extension that does not support Python
-  3.13+ and omits structured JSON serialization, context binding, custom
-  levels, rotation, compression, and queued background sinks.
-- **`json` (`logly` vs `structlog`)**: `logly` (`serialize=True`) emits a
-  full structured envelope (`time`, `level`, `message`, `name`, `process`,
-  `file`, `line`, `function`, `module`, `thread`) and captures caller
-  metadata and thread name on every call. The `structlog` benchmark case
-  renders only the event dict (`event` + `target`) to a no-op logger.
-- **`queued` (`logly` vs `stdlib`)**: `logly` (`13.3 µs`) and `stdlib`
-  `QueueHandler`/`QueueListener` (`13.0 µs`) are within ~2%, and both
-  include full drain/completion time.
-- **`threads_8`**: under 8-thread contention on a single Python callable
-  sink, `logly` (`8.8 µs`) crosses the Rust↔Python boundary to attach and
-  invoke the callable per record, trailing `stdlib` (`8.0 µs`),
-  `structlog` (`3.9 µs`), and `picologging` (`1.0 µs`), while leading
-  `loguru` (`14.8 µs`).
-- **`rotation`**: high stdev across all three libraries reflects periodic
-  64 KB file rollover and rename syscalls inside the measurement rounds.
+Logly leads 9 of the 11 cases (`console`, `file`, `json`, `args_formatting`,
+`context`, `rotation`, `queued`, `threads_1`, and `threads_8`).
+
+- **`filtered_out` (`logly` 120.7 ns vs `picologging` 59.2 ns):**
+  `picologging.Logger.info` is a C `METH_FASTCALL` function, avoiding Python
+  frame creation and `*args`/`**kwargs` tuple/dict packing. Logly's `info()`
+  wrapper is pure Python, keeping standard Python introspection and
+  subclassing behavior. Logly leads `stdlib` (144.1 ns), `loguru` (209.9 ns),
+  and `structlog` (1,266.1 ns).
+- **`exception` (`logly` 57.1 µs vs `picologging` 41.9 µs):**
+  `traceback.format_exception()` accounts for ~45.5 µs on this Python 3.12.16
+  Windows build. `picologging` skips part of that Python overhead in C++,
+  while Logly still leads `stdlib` (62.0 µs) and `loguru` (208.4 µs).
+- **`json` parity:** All four libraries supporting structured JSON emit the
+  same 10-field envelope (`time`, `level`, `message`, `name`, `process`,
+  `file.{name,path}`, `line`, `function`, `module`, `thread`) to the same
+  stream sink (`_NullStream`). Logly (`3.78 µs`) is 4.5× faster than
+  `structlog` (`16.94 µs`), 5.1× faster than `stdlib` (`19.17 µs`), and
+  9.1× faster than `loguru` (`34.34 µs`).
+- **`picologging` status and capabilities:** The tested wheel is `0.9.3`;
+  upstream's latest release is `0.9.4` (September 2024), and its repository
+  was archived read-only in October 2026. It declares Python 3.7–3.12 support
+  only. Its `handlers` module includes `FileHandler`, `RotatingFileHandler`,
+  `QueueHandler`, and `QueueListener`, and it supports `exc_info`, but it
+  lacks structured JSON serialization and `extra=` record attributes (so
+  `json` and `context` are marked `n/a`).
 
 ## Feature Matrix
 
