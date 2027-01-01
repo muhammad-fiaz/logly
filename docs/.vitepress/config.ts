@@ -22,14 +22,14 @@ export default defineConfig({
   description: SITE_DESCRIPTION,
   base: "/logly/",
   lastUpdated: true,
-  cleanUrls: false,
+  cleanUrls: true,
 
   rewrites: {
     "quickstart.md": "getting-started.md",
   },
 
   sitemap: {
-    hostname: SITE_URL,
+    hostname: `${SITE_URL}/`,
     lastmodDateOnly: false,
     transformItems(items) {
       return items.map((item) => {
