@@ -230,6 +230,8 @@ def test_remove_stops_owned_async_sink_thread() -> None:
 
 
 def test_async_futures_pruned_without_complete() -> None:
+    import time
+
     async def noop(msg: str) -> None:
         pass
 
@@ -238,6 +240,11 @@ def test_async_futures_pruned_without_complete() -> None:
     try:
         for _ in range(500):
             lg.info("msg")
+        # Give the background loop thread a brief window to finish submitted
+        # coroutines, then emit one more record to trigger incremental pruning
+        # without calling complete().
+        time.sleep(0.05)
+        lg.info("msg")
         # Futures must be pruned incrementally rather than growing without bound.
         assert len(lg._async_futures) < 200
     finally:

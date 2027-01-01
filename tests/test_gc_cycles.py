@@ -29,7 +29,10 @@ def test_cyclic_sink_object_collected_without_remove() -> None:
     wr_sink = weakref.ref(sink)
     lg.add(sink, format="{message}")
     del lg, sink
-    gc.collect()
+    # Multiple passes allow multi-pass collectors (such as free-threaded
+    # CPython 3.15t+ deferred-free and PyPy) to finalize cleared cycles.
+    for _ in range(3):
+        gc.collect()
     assert wr_logger() is None, "Logger leaked in cycle via callable sink object"
     assert wr_sink() is None, "Sink leaked in cycle via callable sink object"
 
@@ -42,7 +45,8 @@ def test_cyclic_enqueue_sink_collected_without_remove() -> None:
     lg.add(sink, format="{message}", enqueue=True)
     lg.info("queued")
     del lg, sink
-    gc.collect()
+    for _ in range(3):
+        gc.collect()
     assert wr_logger() is None, "Logger leaked in cycle via enqueue sink"
     assert wr_sink() is None, "Sink leaked in cycle via enqueue sink"
 
@@ -84,7 +88,8 @@ def test_logger_cycle_collected_without_remove(tmp_path: Path, role: str) -> Non
         lg.add(str(tmp_path / "rot.log"), rotation=cb, format="{message}")
 
     del lg, cb, holder, _make_cb
-    gc.collect()
+    for _ in range(3):
+        gc.collect()
 
     assert wr_logger() is None, f"Logger leaked in cycle via {role}"
     assert wr_cb() is None, f"Callback leaked in cycle via {role}"
